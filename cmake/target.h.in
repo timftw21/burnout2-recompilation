@@ -3,7 +3,33 @@
 #include <string_view>
 
 namespace b2::target {
+// One game executable accepted by knowledge/supported_target.json. Every entry
+// has the same sections, so one compiled code image serves them all.
+struct Executable {
+    std::string_view id, label;
+    std::uint64_t file_size;
+    std::string_view sha256;
+    std::uint32_t version, region;
+};
+// The canonical code image is the first listed executable.
 inline constexpr std::string_view id = "@B2_target_id@";
 inline constexpr std::uint64_t file_size = @B2_file_size@;
 inline constexpr std::string_view sha256 = "@B2_file_sha256@";
+inline constexpr Executable executables[] = {
+@B2_executables@};
+inline constexpr bool accepts_size(std::uint64_t size) {
+    for (const auto& executable : executables)
+        if (executable.file_size == size) return true;
+    return false;
+}
+inline constexpr const Executable* find(std::uint64_t size, std::string_view hash) {
+    for (const auto& executable : executables)
+        if (executable.file_size == size && executable.sha256 == hash) return &executable;
+    return nullptr;
+}
+inline constexpr const Executable* find_id(std::string_view target_id) {
+    for (const auto& executable : executables)
+        if (executable.id == target_id) return &executable;
+    return nullptr;
+}
 }

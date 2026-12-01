@@ -1,7 +1,7 @@
 on run arguments
     set action to item 1 of arguments
     if action is "disc" then
-        set chosenDisc to choose file with prompt "Select your US Xbox Burnout 2 XISO" default location (POSIX file (item 2 of arguments))
+        set chosenDisc to choose file with prompt "Select your USA or European Xbox Burnout 2 XISO" default location (POSIX file (item 2 of arguments))
         return POSIX path of chosenDisc
     else if action is "confirm" then
         display dialog (item 2 of arguments) with title "Burnout 2 setup" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel"

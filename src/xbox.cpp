@@ -302,6 +302,9 @@ struct Xbox::State {
 
     State(Xbe& image,Memory& memory,std::span<std::byte> ram,const std::filesystem::path& disc_path,XboxHost host):image(image),memory(memory),ram(ram),host(std::move(host)) {
         if(ram.size()!=64*1024*1024 || !image.supported()) throw std::runtime_error("Native Xbox requires the verified image and 64 MiB RAM");
+        // Every session names the executable it actually runs, not the build's canonical code image.
+        diagnostic_record(std::format("{{\"type\":\"executable\",\"target\":{},\"release\":{},\"sha256\":{},\"game_region\":{},\"language\":{}}}",
+            json(image.accepted()->id),json(image.accepted()->label),json(image.sha256),image.game_region,this->host.language));
         std::memcpy(audio_environment.data(),memory.access(0x00237BD8,sizeof(audio_environment)),sizeof(audio_environment));
         audio_deferred_environment=audio_environment;
         if(this->host.draw_distance!=1 && this->host.draw_distance!=2 && this->host.draw_distance!=4)
@@ -314,8 +317,9 @@ struct Xbox::State {
         }
         if(!disc_path.empty()) {
             disc=std::make_unique<Disc>(disc_path);
-            const auto executable=disc->find("default.xbe");
-            if(disc->sha256(executable)!=image.sha256) throw std::runtime_error("Mounted disc executable does not match the verified target");
+            // Both must be the same accepted release: the disc supplies the files its own executable expects.
+            const auto* disc_executable=disc->executable();
+            if(!disc_executable || disc_executable!=image.accepted()) throw std::runtime_error("Mounted disc executable does not match the verified executable");
             disc_io=std::make_shared<OpenFile>();
             disc_io->native=CreateFileW(disc_path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                 FILE_FLAG_OVERLAPPED|FILE_FLAG_RANDOM_ACCESS,nullptr);
@@ -593,7 +597,7 @@ struct Xbox::State {
         cpu.script_events=script_runtime?&script_runtime->events():nullptr;
         if(!host.imported_tracks.empty()) cpu.world_materials=&imported.materials;
         if(!world_storage.empty()) cpu.world_view=&world_view;
-        hud_layout.enabled=host.widescreen;cpu.hud_layout=&hud_layout;
+        hud_layout.enabled=host.widescreen;hud_layout.pixel_scale=float(std::max(1U,host.resolution_scale));cpu.hud_layout=&hud_layout;
         cpu.profile=host.performance && host.performance->active()?host.performance:nullptr;
         cpu.preempt=[](Cpu& cpu) {
             auto& host=*static_cast<State*>(cpu.kernel->context);
@@ -3614,11 +3618,11 @@ struct Xbox::State {
             // The compatibility profile owns these settings; they are not a dump
             // of the original machine's EEPROM or cryptographic keys.
             std::optional<std::uint32_t> value;
-            if(index==7) value=1; // English.
+            if(index==7) value=host.language; // XC_LANGUAGE; the original reads it at start-up for a European executable.
             else if(index==8) value=host.widescreen?0x00010000U:0U; // XC_VIDEO_FLAGS: native anamorphic widescreen.
             else if(index==9 || index==10 || index==17) value=0; // Stereo, no parental restriction.
             else if(index==0x103) value=0x00400100; // NTSC-M factory AV region.
-            else if(index==0x104) value=1; // North American game region.
+            else if(index==0x104) value=image.game_region; // The disc's own game region: 1 North America, 4 Europe.
             if(!value) {finish(cpu,20,0xC0000034);return;}
             const auto length=argument(cpu,4); if(length) memory.store<std::uint32_t>(length,4);
             if(argument(cpu,3)<4) {finish(cpu,20,0xC0000023);return;}
@@ -3801,6 +3805,7 @@ void Xbox::settings(const GameSettings& settings) {
         s.world_prepare_pending=settings.draw_distance>1;
     }
     host.draw_distance=settings.draw_distance;s.hud_layout.enabled=host.widescreen;
+    host.resolution_scale=settings.resolution_scale;s.hud_layout.pixel_scale=float(std::max(1U,settings.resolution_scale));
     host.camera_fov=settings.camera_fov;host.loop_track=settings.loop_track;
     for(auto& thread:s.threads) {
         auto& cpu=thread->cpu;
@@ -4730,6 +4735,24 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
         };
         constexpr std::uint32_t area=0xA000,profile=0x1000,profile_size=0x7C04,signed_size=0x7AB8,aligned_size=0x7E00;
         if(!reload) {
+            {
+                // The original start-up code (184C0) takes its string table from the console's game region and,
+                // only for region 4, from XC_LANGUAGE through the jump table at 18544. The five tables are 0xDF0 apart.
+                constexpr struct {std::uint32_t xc_language,language,table;} choices[]={
+                    {1,1,0x308538},{4,2,0x309328},{3,5,0x30A118},{6,4,0x30AF08},{5,3,0x30BCF8}};
+                const auto saved_region=image.game_region;const auto saved_language=state.host.language;
+                // Region 1 runs last so the following checks see the ordinary English start-up state.
+                for(const auto selected_region:{4U,1U}) for(const auto& choice:choices) {
+                    image.game_region=selected_region;state.host.language=choice.xc_language;
+                    cpu.registers[ecx]=0x352728;invoke(0x184C0,{});
+                    // Region 1 ignores the language and keeps index 0 on the first (English) table.
+                    const auto expected_index=selected_region==4?choice.language:0U,expected_table=selected_region==4?choice.table:0x308538U;
+                    const auto index=memory.load<std::uint32_t>(0x352728);
+                    require(index==expected_index && memory.load<std::uint32_t>(0x35272C+index*4)==expected_table,
+                        "original language start-up selects its string table from region and XC_LANGUAGE");
+                }
+                image.game_region=saved_region;state.host.language=saved_language;
+            }
             memory.store<std::uint64_t>(area,3375000);
             require(invoke(0x00288226,{area})==1000000 && cpu.registers[edx]==0,"original timer converts one ACPI second to one million microseconds");
             const auto epoch=state.started;state.started=std::chrono::steady_clock::now()-std::chrono::seconds(1);

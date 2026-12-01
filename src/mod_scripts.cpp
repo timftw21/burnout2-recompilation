@@ -274,8 +274,8 @@ std::string create_script_mod(const std::filesystem::path& directory,std::string
     return "{\"format\":\"b2-create-script-mod-v1\",\"directory\":"+json(path_text(directory))+",\"api\":1}";
 }
 std::string inspect_scripts(const std::filesystem::path& disc_path,const std::filesystem::path& root,std::span<const std::string> enabled) {
-    Disc disc(disc_path);const auto executable=disc.find("default.xbe");
-    if(executable.size!=target::file_size || disc.sha256(executable)!=target::sha256) throw std::runtime_error("Script inspection requires the verified supported disc");
+    Disc disc(disc_path);
+    if(!disc.executable()) throw std::runtime_error("Script inspection requires the verified supported disc");
     Mods mods(root,enabled,disc);return run_startup_scripts(mods.scripts()).report();
 }
 std::string check_scripting(const std::filesystem::path& directory) {

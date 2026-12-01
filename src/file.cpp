@@ -155,8 +155,9 @@ struct Hash {
 constexpr std::size_t chunk_size = 256 * 1024;
 }
 
-std::string hash(File& file, std::uint64_t offset, std::uint64_t count, bool sha1, Bytes prefix) {
-    file.check(offset, count);
+namespace {
+// Hashes count bytes taken from successive source(done, size) views of at most chunk_size bytes.
+template<class Source> std::string hash_stream(std::uint64_t count, bool sha1, Bytes prefix, Source&& source) {
 #ifdef _WIN32
     Algorithm algorithm;
     crypto_check(BCryptOpenAlgorithmProvider(&algorithm.handle,
@@ -174,18 +175,16 @@ std::string hash(File& file, std::uint64_t offset, std::uint64_t count, bool sha
     check(EVP_DigestInit_ex(hash.handle,sha1?EVP_sha1():EVP_sha256(),nullptr));
     check(EVP_DigestUpdate(hash.handle,prefix.data(),prefix.size()));
 #endif
-    std::vector<std::byte> buffer(chunk_size);
-    while (count) {
-        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(count, buffer.size()));
-        file.read(offset, std::span(buffer).first(size));
+    for (std::uint64_t done = 0; done < count;) {
+        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(count - done, chunk_size));
+        const Bytes chunk = source(done, size);
 #ifdef _WIN32
-        crypto_check(BCryptHashData(hash.handle, reinterpret_cast<PUCHAR>(buffer.data()),
+        crypto_check(BCryptHashData(hash.handle, reinterpret_cast<PUCHAR>(const_cast<std::byte*>(chunk.data())),
                                     static_cast<ULONG>(size), 0));
 #else
-        check(EVP_DigestUpdate(hash.handle,buffer.data(),size));
+        check(EVP_DigestUpdate(hash.handle,chunk.data(),size));
 #endif
-        offset += size;
-        count -= size;
+        done += size;
     }
     std::array<std::byte, 32> digest{};
     const unsigned size = sha1 ? 20 : 32;
@@ -196,6 +195,20 @@ std::string hash(File& file, std::uint64_t offset, std::uint64_t count, bool sha
     if(written!=size) throw std::runtime_error("Invalid native hash size");
 #endif
     return hex_bytes(std::span(digest).first(size));
+}
+}
+
+std::string hash(File& file, std::uint64_t offset, std::uint64_t count, bool sha1, Bytes prefix) {
+    file.check(offset, count);
+    std::vector<std::byte> buffer(chunk_size);
+    return hash_stream(count, sha1, prefix, [&](std::uint64_t done, std::size_t size) {
+        file.read(offset + done, std::span(buffer).first(size));
+        return Bytes(buffer).first(size);
+    });
+}
+
+std::string hash(Bytes data, bool sha1, Bytes prefix) {
+    return hash_stream(data.size(), sha1, prefix, [&](std::uint64_t done, std::size_t size) { return data.subspan(static_cast<std::size_t>(done), size); });
 }
 
 void copy(File& file, std::uint64_t offset, std::uint64_t count, const std::filesystem::path& output) {

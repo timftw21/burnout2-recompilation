@@ -179,7 +179,9 @@ Batch recompile_batch(Xbe& image, std::span<const std::uint32_t> seeds,
     if (emitted_count) {
         std::ostringstream source, declarations;
         std::map<std::string,std::string> helpers;
-        source << "// Generated from XBE SHA256 " << image.sha256 << "\n#include \"cpu.h\"\nnamespace b2 {\n";
+        // Every accepted executable shares one code image, so generated output names the canonical hash
+        // and does not change with whichever accepted executable was used to build it.
+        source << "// Generated from XBE SHA256 " << target::sha256 << "\n#include \"cpu.h\"\nnamespace b2 {\n";
         declarations << "#pragma once\n#include \"cpu.h\"\nnamespace b2 {\n";
         for(const auto& [address,unit] : units) if(unit.emit) {
             declarations << "void " << symbol(address) << "(Cpu&,Memory&);\n";
@@ -193,7 +195,7 @@ Batch recompile_batch(Xbe& image, std::span<const std::uint32_t> seeds,
             source << result.header.substr(start,result.header.size()-start-2);
         }
         std::vector<std::ostringstream> pieces(shard_count);
-        for(auto& piece : pieces) piece << "// Generated from XBE SHA256 " << image.sha256
+        for(auto& piece : pieces) piece << "// Generated from XBE SHA256 " << target::sha256
             << "\n#include \"cpu.h\"\nnamespace b2 {\n";
         const auto shard_for=[&](std::uint32_t address) { return ((address>>4)^(address>>13)^(address>>22))%shard_count; };
         if(shard_count) {
@@ -219,7 +221,7 @@ Batch recompile_batch(Xbe& image, std::span<const std::uint32_t> seeds,
             source << "void " << (unit.floating?std::format("entry_{:08X}",address):symbol(address)) << "(Cpu&,Memory&);\n";
         source << "namespace {\nconst std::array<CompiledFunction, " << emitted_count << "> functions{{\n";
         for (const auto& [address, unit] : units) if (unit.emit)
-            source << "    {" << std::format("0x{:08X}U", address) << ", \"" << image.sha256 << "\", "
+            source << "    {" << std::format("0x{:08X}U", address) << ", \"" << target::sha256 << "\", "
                    << (unit.floating?std::format("entry_{:08X}",address):symbol(address)) << "},\n";
         source << "}};\n";
         const auto capacity=std::bit_ceil(static_cast<std::uint32_t>(emitted_count)*2);
@@ -244,7 +246,7 @@ Batch recompile_batch(Xbe& image, std::span<const std::uint32_t> seeds,
             "        slot=(slot+1)&" << capacity-1 << "U;\n"
             "    }\n    return nullptr;\n}\n}\n";
         result.source = source.str();
-        result.assembly=portable?"#include \"portable_floating.h\"\n":"; Native instruction helpers generated from verified XBE "+image.sha256+"\noption casemap:none\n.code\n";
+        result.assembly=portable?"#include \"portable_floating.h\"\n":"; Native instruction helpers generated from verified XBE "+std::string(target::sha256)+"\noption casemap:none\n.code\n";
         for(const auto& [name,assembly] : helpers) result.assembly+=assembly;
         if(!portable) result.assembly+="END\n";
 #ifndef _WIN32

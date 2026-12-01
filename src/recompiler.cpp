@@ -32,9 +32,19 @@ std::string type(unsigned bits) {
     if (bits != 8 && bits != 16 && bits != 32) throw std::runtime_error("Unsupported operand width");
     return std::format("std::uint{}_t", bits);
 }
+// Original x87 operands (m32) where the outlined-text routines that add each copy's offset to the glyph positions
+// themselves read the horizontal offset: the stored value (flipped per pass) loaded in 217E0 and 28140, and the stored
+// value that the four-pass loops of the gauge and meter text routines multiply by a sign.
+constexpr std::pair<std::uint32_t,std::string_view> outline_operands[]={
+    {0x2199C,"D9442414"},{0x28237,"D9442410"},{0x246F2,"D84C242C"},{0x249C1,"D84C242C"},{0x24D3F,"D84C242C"},
+    {0x2565E,"D84C245C"},{0x25C66,"D84C2430"},{0x25F5B,"D84C2430"},{0x262D8,"D84C2430"}
+};
+bool outline_operand(std::uint32_t address) {
+    return std::ranges::any_of(outline_operands,[&](const auto& site) {return site.first==address;});
+}
 bool batchable_x87(const Instruction& instruction) {
     if(instruction.address==0xADEB6 || instruction.address==0xADED5 || instruction.address==0xADFE6 || instruction.address==0xAE18F ||
-       instruction.address==0x8C932 || instruction.address==0xB9748) return false;
+       instruction.address==0x8C932 || instruction.address==0xB9748 || outline_operand(instruction.address)) return false;
     const auto& ins=instruction.decoded;
     if(ins.opcode_map!=ZYDIS_OPCODE_MAP_DEFAULT || ins.opcode<0xD8 || ins.opcode>0xDF || ins.address_width!=32 ||
        (ins.attributes&(ZYDIS_ATTRIB_HAS_LOCK|ZYDIS_ATTRIB_HAS_REP|ZYDIS_ATTRIB_HAS_REPE|ZYDIS_ATTRIB_HAS_REPNE))) return false;
@@ -311,8 +321,18 @@ public:
             mnemonic=="fnclex" || mnemonic=="fninit" || mnemonic=="fnop";
         if (memory) {
             if (!memory->size || memory->size%8) throw std::runtime_error("Unsupported x87 memory width");
-            body << "    const auto fp_address=" << address(*memory) << ";\n"
-                 << "    auto* fp_memory=";
+            body << "    const auto fp_address=" << address(*memory) << ";\n";
+            const bool outline=outline_operand(instruction.address);
+            if(outline) {
+                // These routines add each outline copy's offset to the glyph positions themselves. The widescreen HUD
+                // correction narrows it with the node's width factor; b2::title_outline_x widens it where it no longer
+                // resolves (cpu.cpp). Other nodes keep the original operand.
+                body << "    const bool fp_outline=cpu.hud_layout && cpu.hud_layout->draw_scale<1;\n"
+                     << "    float fp_scale=0;\n"
+                     << "    if(fp_outline) fp_scale=b2::title_outline_x(cpu,std::bit_cast<float>(ram.load<std::uint32_t>(fp_address)));\n";
+            }
+            body << "    auto* fp_memory=";
+            if(outline) body << "fp_outline ? static_cast<void*>(&fp_scale) : ";
             if(instruction.address==0xADED5 || instruction.address==0xADFE6 || instruction.address==0xAE18F)
                 body << "cpu.game_timing ? static_cast<void*>(&cpu.game_timing->loading_delta) : ";
             if(instruction.address==0x8C932 || instruction.address==0xB9748)
@@ -569,12 +589,15 @@ public:
         }
         if(instruction.address==0xC1309) {
             const auto node=read_reg(ZYDIS_REGISTER_ESI);
-            body << "    if(ui_blur) ram.store<std::uint32_t>(" << node << "+0x40U,ui_blur_value);\n";
+            body << "    if(cpu.hud_layout) cpu.hud_layout->draw_scale=1;\n"
+                 << "    if(ui_blur) ram.store<std::uint32_t>(" << node << "+0x40U,ui_blur_value);\n";
         }
         if(instruction.address==0xC1306 || instruction.address==0xC11ED) {
             (void)read_reg(ZYDIS_REGISTER_ESP);
             if(instruction.address==0xC1306) {
                 const auto node=read_reg(ZYDIS_REGISTER_ESI);
+                // The node's draw callback sees the HUD correction through draw_scale (reset at C1309).
+                body << "    if(cpu.hud_layout) cpu.hud_layout->draw_scale=hud_transform[0];\n";
                 body << "    ui_blur=cpu.presentation && ram.load<std::uint32_t>(" << node << "+0x50U)==0x22A60U;\n"
                      << "    if(ui_blur) ui_blur_value=ram.load<std::uint32_t>(" << node << "+0x40U);\n";
                 body << "    if(cpu.presentation) b2::title_ui(cpu,memory," << node << ",ram.load<std::uint32_t>(esp));\n";
@@ -1110,14 +1133,16 @@ public:
             if(instruction.address==0xC0042 || instruction.address==0xC0361) {
                 // Upright/italic outlined text draws only the four corners.
                 // Narrow punctuation and strokes leave gaps between those
-                // copies. Fill the edge midpoints before the white foreground,
-                // retaining the original outline extent, UVs and glyph spacing.
-                body << "    {\n"
+                // copies. Clean HUD fills the edge midpoints before the white
+                // foreground, retaining the original outline extent, UVs and
+                // glyph spacing; otherwise the original four copies are kept.
+                body << "    if(cpu.clean_hud) {\n"
                      << "    std::array<std::uint32_t,7> arguments;\n"
                      << "    for(unsigned i=0;i<arguments.size();++i) arguments[i]=ram.load<std::uint32_t>(esp+i*4U);\n"
                      << "    const float shear=" << (instruction.address==0xC0361?"std::bit_cast<float>(ram.load<std::uint32_t>(esp+0x2CU))":"0") << ";\n"
                      << "    const float x=std::bit_cast<float>(arguments[2])+shear,y=std::bit_cast<float>(arguments[3]);\n"
-                     << "    const std::array<std::array<float,2>,4> offsets{{{shear,-y},{x,0},{-shear,y},{-x,0}}};\n"
+                     << "    const std::array<std::array<float,2>,4> offsets{{{b2::title_outline_x(cpu,shear),-y},{b2::title_outline_x(cpu,x),0},"
+                     << "{-b2::title_outline_x(cpu,shear),y},{-b2::title_outline_x(cpu,x),0}}};\n"
                      << "    for(const auto& offset:offsets) {\n"
                      << "    for(unsigned i=0;i<arguments.size();++i) ram.store<std::uint32_t>(esp+i*4U,arguments[i]);\n"
                      << "    ram.store<std::uint32_t>(esp+8U,std::bit_cast<std::uint32_t>(offset[0]));\n"
@@ -1127,7 +1152,17 @@ public:
                 // argument as scratch, so each replay needs the entire block.
                 body << "    }\n    for(unsigned i=0;i<arguments.size();++i) ram.store<std::uint32_t>(esp+i*4U,arguments[i]);\n    }\n";
             }
-            emit_call();
+            if(instruction.target() && (*instruction.target()==0xC2700 || *instruction.target()==0xC29F0)) {
+                // Every outlined-text routine (upright C2700, italic C29F0) passes the copy's horizontal offset as the
+                // third argument (x; the fourth is y). The widescreen HUD correction narrows it with the node's width
+                // factor; b2::title_outline_x widens it where it no longer resolves for this call, and the caller's
+                // argument slot is left as it was.
+                body << "    const bool glyph_hud=cpu.hud_layout && cpu.hud_layout->draw_scale<1;\n"
+                     << "    const auto glyph_x=ram.load<std::uint32_t>(esp+8U);\n"
+                     << "    if(glyph_hud) ram.store<std::uint32_t>(esp+8U,std::bit_cast<std::uint32_t>(b2::title_outline_x(cpu,std::bit_cast<float>(glyph_x))));\n";
+                emit_call();
+                body << "    if(glyph_hud) ram.store<std::uint32_t>(esp+8U,glyph_x);\n";
+            } else emit_call();
             break;
         }
         case ZYDIS_MNEMONIC_RDTSC:
@@ -1374,6 +1409,11 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
         emitter.labels.insert(gate.address);emitter.labels.insert(gate.target);
     }
     if(function.instructions.contains(0x11036)) emitter.labels.insert(0x11144);
+    for(const auto& [address,bytes]:outline_operands) if(const auto found=function.instructions.find(address);found!=function.instructions.end()) {
+        if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=bytes)
+            throw std::runtime_error("Outline offset operand signature changed");
+        emitter.labels.insert(address);
+    }
     for(const auto& [address,bytes]:presentation_sites) if(const auto found=function.instructions.find(address);found!=function.instructions.end()) {
         if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=bytes)
             throw std::runtime_error("Original presentation/loading instruction signature changed");
@@ -1578,8 +1618,8 @@ std::string recompile(Xbe& image, std::uint32_t address, std::uint32_t instructi
     if (std::ranges::any_of(function.edges, [](const Edge& edge) { return edge.kind == "call"; }))
         throw std::runtime_error("This function calls other functions; use batch recompilation to recover its dependencies");
     if (generated.floating) throw std::runtime_error("Floating-point functions require batch generation of their native helpers");
-    return "// Generated from XBE SHA256 " + image.sha256 + "\n#include \"cpu.h\"\nnamespace b2 {\n" + generated.source +
-        "extern const CompiledFunction " + std::format("compiled_{:#x}", address) + '{' + constant(address) + ", \"" + image.sha256 +
+    return "// Generated from XBE SHA256 " + std::string(target::sha256) + "\n#include \"cpu.h\"\nnamespace b2 {\n" + generated.source +
+        "extern const CompiledFunction " + std::format("compiled_{:#x}", address) + '{' + constant(address) + ", \"" + std::string(target::sha256) +
         "\", guest_" + std::format("{:08X}", address) + "};\n}\n";
 }
 }

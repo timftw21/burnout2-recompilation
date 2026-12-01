@@ -25,6 +25,8 @@ class Performance {
 public:
     Performance();
     ~Performance();
+    // SHA-256 of the executable the running game was loaded from; recorded in the capture header.
+    void executable(std::string_view sha256);
     void start(std::string_view gpu,unsigned refresh,unsigned scale,bool vsync,const PerfCounters&);
     void stop();
     void reset();
@@ -45,6 +47,7 @@ private:
     std::unique_ptr<State> state_;
     bool active_=false;
     std::uint64_t generation_=0;
+    std::array<char,65> executable_{};
     void account(std::uint64_t);
 };
 // Main-thread wall time is exclusive across nested scopes. Fiber switches must

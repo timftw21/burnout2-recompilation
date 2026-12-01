@@ -35,12 +35,14 @@ private:
     struct Pose {
         std::uint32_t address=0,identity=0;
         std::uint64_t step=0;
+        // Simulation steps between the two samples: draws skipped by catch-up leave a longer span.
+        std::uint32_t span=1;
         Matrix previous{},current{};
         bool paired=false,applied=false;
     };
     struct Frame {std::uint32_t address=0;std::uint64_t touched=0;bool applied=false;};
     struct Preview {
-        std::uint32_t address=0,model=0;std::uint64_t step=0;
+        std::uint32_t address=0,model=0,span=1;std::uint64_t step=0;
         std::array<float,6> previous{},current{};
         bool paired=false,applied=false;
     };

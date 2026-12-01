@@ -201,7 +201,7 @@ try {
     if (!$DiscImage) {
         if ($NoGui) { throw 'Specify -DiscImage for a build without the file picker.' }
         $picker = [Windows.Forms.OpenFileDialog]::new()
-        $picker.Title = 'Select your US Burnout 2 Xbox XISO disc image'
+        $picker.Title = 'Select your USA or European Burnout 2 Xbox XISO disc image'
         $picker.Filter = 'Xbox disc images (*.iso;*.xiso)|*.iso;*.xiso'
         try {
             if ($picker.ShowDialog($form) -ne 'OK') { $script:cancelled = $true; throw 'Build cancelled.' }

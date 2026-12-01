@@ -1,6 +1,5 @@
 #include "performance.h"
 #include "file.h"
-#include "target.h"
 #include "kernel_names.h"
 #include "native_api.h"
 #include "host.h"
@@ -240,8 +239,11 @@ void Performance::start(std::string_view gpu,unsigned refresh,unsigned scale,boo
     for(unsigned i=48;i && h.cpu[i-1]==' ';--i) h.cpu[i-1]=0;
     copy_text(h.build.data(),h.build.size(),build_description());
     const auto length=std::min(gpu.size(),h.gpu.size()-1);std::memcpy(h.gpu.data(),gpu.data(),length);
-    std::copy_n(target::sha256.begin(),std::min(target::sha256.size(),h.target_sha256.size()-1),h.target_sha256.begin());
+    h.target_sha256=executable_;
     s.previous=counters;s.started=s.last=s.frame_start=performance_clock();s.next_sample=s.next_resource=s.started;active_=true;
+}
+void Performance::executable(std::string_view sha256) {
+    executable_={};std::copy_n(sha256.begin(),std::min(sha256.size(),executable_.size()-1),executable_.begin());
 }
 void Performance::account(std::uint64_t now) {
     auto& s=*state_;const auto elapsed=now-s.last;s.phases[unsigned(s.phase)]+=elapsed;

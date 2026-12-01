@@ -22,14 +22,14 @@ I'll try to respond in a timely manner. This is an independent fan project, unaf
 Yes, AI (Codex) assisted in the development of this project. No, this project was not blindly thrown together.
 If you're skeptical, I implore you to try the recompilation for yourself. I take quality control quite seriously!👀
 
-## What's new in 1.15.6
+## What's new in 1.16.0
 
-The settings window now follows your monitor’s display scaling. Text, buttons
-and icons stay readable on high-resolution screens, including 4K at 300%.
-The panel also adjusts when you resize the window or move it to another monitor.
+- **European release support.** The European disc now works alongside the US release. Choose English, French, German, Spanish or Italian in **Game files > Game language**. Saves are shared between both releases.
+- **Sharper HUD outlines in widescreen.** Every outlined HUD text, including the score, timers, lap times and tachometer, keeps its dark outline on both sides at any resolution scale. The original HUD no longer receives Clean HUD's extra outline fill.
+- **Smoother 60 Hz play.** Ghost cars, traffic and props no longer stutter with a 60 FPS limit, and motion blur and menu animations stay consistent near 60 Hz.
 
 Coming from a source build? See [Updating between releases](#updating-between-releases)
-to keep your saves. Your own US Xbox XISO is required. Game files are not included.
+to keep your saves. Your own USA or European Xbox XISO is required. Game files are not included.
 
 ## Screenshots
 
@@ -103,8 +103,10 @@ support is still being tested.
 
 ## Getting started
 
-All platforms require **your own copy of the US Xbox release** as an XISO disc
-image. Game files are not included.
+All platforms require **your own copy of the USA or European Xbox release** as an XISO
+disc image. Game files are not included. With the European release, **Game files >
+Game language** offers English, French, German, Spanish and Italian; video output stays
+NTSC-style 60 Hz.
 
 ### Windows x64
 
@@ -112,7 +114,7 @@ You need a 64-bit Windows 10 or 11 PC and a graphics card that supports DirectX 
 
 1. Download [Burnout2-Setup.exe](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-Setup.exe)
    and run it.
-2. Select your US Xbox XISO disc image (`.iso` or `.xiso`). Full-disc dumps need
+2. Select your USA or European Xbox XISO disc image (`.iso` or `.xiso`). Full-disc dumps need
    conversion to XISO first. Choose an installation folder; you can keep a copy of
    the image with the game and create a desktop shortcut.
 3. Click **Install**. Setup checks your image, installs the game and prepares its
@@ -137,7 +139,7 @@ graphics driver.
 2. Allow it to run: in your file manager open **Properties → Permissions** and
    enable **Allow executing file as program** (or run `chmod +x Burnout2-x86_64.AppImage`).
 3. Open it. In **Game files**, click **Browse** next to **Game disc image** and
-   select your US Xbox XISO. The game prepares its files automatically.
+   select your USA or European Xbox XISO. The game prepares its files automatically.
 4. Click **Start game**.
 
 Settings, saves, mods and logs are kept in `~/.local/share/burnout2-recompilation`.
@@ -162,7 +164,7 @@ You need macOS 15 Sequoia or newer and a Mac with a Metal 3 GPU.
    launch: open **System Settings → Privacy & Security**, click **Open Anyway**
    for Burnout 2 Recompilation and confirm.
 4. In **Game files**, click **Browse** next to **Game disc image**, select your
-   US Xbox XISO, then click **Start game**.
+   USA or European Xbox XISO, then click **Start game**.
 
 Settings, saves, mods and logs are kept in
 `~/Library/Application Support/Burnout 2 Recompilation`. Keep the disc image

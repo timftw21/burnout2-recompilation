@@ -110,7 +110,7 @@ fi
 stage=$(mktemp -d "$root/data/local/b2-setup.XXXXXX")
 "$tool" extract "$disc" default.xbe "$stage/default.xbe"
 "$tool" verify "$stage/default.xbe" > "$build_directory/target.json"
-printf '%s\n' 'Verified the supported US Xbox executable.'
+printf '%s\n' 'Verified the supported USA or European Xbox executable.'
 "$tool" extract "$disc" data/b2distfx.bin "$stage/b2distfx.bin"
 "$tool" compile-effects "$stage/b2distfx.bin" "$stage/effects.cpp" > "$build_directory/effects.json"
 for file in default.xbe b2distfx.bin; do

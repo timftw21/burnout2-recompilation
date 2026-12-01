@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 
 extern "C" {
@@ -829,7 +830,7 @@ unsigned check_game_timing(Memory& memory) {
     constexpr std::uint32_t timer=0x2600,ghost=0x8000,input=0x2900,stack=0x4000,buffer=0x6000,ghost_frames=0xA000;
     constexpr std::uint32_t controller=0x2FFD68,returned=0xABCDEF00;
     unsigned cases=0;
-    for(bool pal:{false,true}) for(unsigned rate:{30U,60U,144U,360U,1000U,0U}) {
+    for(bool pal:{false,true}) for(unsigned rate:{30U,50U,60U,144U,360U,1000U,0U}) {
         GameTiming timing;std::uint64_t cycles=0;
         GuestClock clock{&cycles,[](void* value){return *static_cast<std::uint64_t*>(value);}};
         Cpu cpu;cpu.game_timing=&timing;cpu.clock=&clock;
@@ -841,6 +842,13 @@ unsigned check_game_timing(Memory& memory) {
             return cpu.registers[eax];
         };
         const unsigned simulation_rate=pal?50:60,total=simulation_rate*10;
+        // A real frame never arrives at its exact nominal time. Deterministic +-0.2 ms (about +-1.2% of a 60 Hz
+        // step) wake/present jitter, as cycles of the guest clock; the run still ends exactly at ten seconds.
+        constexpr std::int64_t jitter[8]{0,146667,-146667,73333,-73333,110000,-36667,-110000};
+        const auto arrival=[&](unsigned frame,std::uint64_t previous) -> std::uint64_t {
+            if(!rate) return previous+frequency/std::array<unsigned,4>{30,144,60,360}[frame%4];
+            return std::min<std::uint64_t>(10*frequency,std::uint64_t(std::int64_t(std::uint64_t(frame)*frequency/rate)+jitter[frame%8]));
+        };
         memory.store<std::uint32_t>(0x352720,pal);
         memory.store<std::uint32_t>(0x34AB5C,0x2500);memory.store<std::uint32_t>(0x2510,0);
         memory.store<std::uint32_t>(0x598190,0);memory.store<std::uint32_t>(0x598194,0);
@@ -875,15 +883,17 @@ unsigned check_game_timing(Memory& memory) {
         const auto run=[&](const auto& update) {
             cycles=0;timing={};title_timing(cpu,memory);
             for(unsigned frame=1;cycles<10*frequency;++frame) {
-                constexpr unsigned varying[]{30,144,60,360};
-                cycles=std::min(10*frequency,rate?std::uint64_t(frame)*frequency/rate:cycles+frequency/varying[frame%4]);
-                unsigned rendered=0;
+                cycles=std::min(10*frequency,arrival(frame,cycles));
+                unsigned rendered=0,updates=0;
                 do {
                     title_timing(cpu,memory);
-                    if(timing.update) update();
+                    if(timing.update) {update();++updates;}
                     rendered+=timing.render;
                 } while(timing.pending);
                 require(rendered==1,"Catch-up steps rendered extra frames");
+                // A presentation paced at the original rate runs exactly one update per frame, whatever the jitter
+                // (except the final frame, which the clock clamps to the end of the run).
+                if(rate==simulation_rate && frame>1 && cycles<10*frequency) require(updates==1,"Original-rate presentation ran a frame with no update or a catch-up update");
             }
         };
         run([&] {
@@ -927,9 +937,9 @@ unsigned check_game_timing(Memory& memory) {
         timing.loading_started=false;cycles=0;title_loading(cpu,memory,false);
         unsigned loading_steps=0,fade_units=0;double fade_seconds=0;
         for(unsigned frame=1;cycles<10*frequency;++frame) {
-            constexpr unsigned varying[]{30,144,60,360};
-            cycles=std::min(10*frequency,rate?std::uint64_t(frame)*frequency/rate:cycles+frequency/varying[frame%4]);
+            cycles=std::min(10*frequency,arrival(frame,cycles));
             title_loading(cpu,memory,false);
+            if(rate==simulation_rate && frame>1 && cycles<10*frequency) require(timing.loading_steps==1,"Original-rate loading ran a frame with no update or a catch-up update");
             loading_steps+=timing.loading_steps;fade_seconds+=timing.loading_delta;
             fade_units+=title_loading_fade(cpu,memory);
         }
@@ -1007,6 +1017,21 @@ unsigned check_presentation(Memory& memory) {
             "Ghost display smoothing changed the original playback state");
         require(!std::memcmp(memory.access(ghost_pose-0x10,12),position.data(),12),"Ghost arrow changed playback position");
         ++checks;
+    }
+    // Catch-up updates skip draws, so the ghost's draw-time history can span several steps. The display time then
+    // lies (span-1)+fraction steps after the older sample: blend there instead of drawing the newest pose alone.
+    // Beyond four steps the history restarts, drawing the newest pose.
+    for(unsigned gap:{2U,3U,4U,5U}) for(unsigned fraction:{0U,1U,3U}) {
+        presentation->reset();timing.step=1;timing.remainder=0;
+        for(auto offset:ghost_offsets) std::memcpy(memory.access(ghost_pose+offset,64),start.data(),64);
+        presentation->begin(cpu,memory);title_presentation(cpu,memory,0x7BEDE,ghost_pose);presentation->end(cpu,memory);
+        timing.step+=gap;timing.remainder=733333333ULL*fraction/4;
+        for(auto offset:ghost_offsets) std::memcpy(memory.access(ghost_pose+offset,64),finish.data(),64);
+        presentation->begin(cpu,memory);title_presentation(cpu,memory,0x7BEDE,ghost_pose);
+        const float expected=gap<5?6.f*(float(gap-1)+fraction/4.f)/gap:6.f;
+        for(auto offset:ghost_offsets) require(std::abs(std::bit_cast<float>(memory.load<std::uint32_t>(ghost_pose+offset+48))-expected)<0.0001f,
+            "Ghost history across skipped updates did not blend at its display time");
+        presentation->end(cpu,memory);++checks;
     }
     memory.store(0x4BA93C,old_model);memory.store(0x4B9C58,old_body);
     // Exercise the original RenderWare hierarchy and camera callback. Restoring
@@ -1282,6 +1307,17 @@ unsigned check_presentation(Memory& memory) {
         require(title_blur_alpha(cpu,255,0x4431F8)==255,"Full blur changed strength");
         timing.render_frames=1;
         require(title_blur_alpha(cpu,178,0x4431F8)==178,"Original-cadence blur changed strength");
+        // A presentation paced at the original rate measures one frame plus timing jitter. Within 2% it is the
+        // original cadence (strength exact, rounding carry cleared); beyond that the decay follows elapsed time.
+        for(const double frames:{0.981,0.99,1.0,1.01,1.019}) {
+            timing.render_frames=frames;
+            require(title_blur_alpha(cpu,178,0x4431F8)==178 && title_blur_alpha(cpu,178,0x443858)==178,
+                "Jittered original-cadence blur changed strength");
+        }
+        for(const double frames:{0.5,0.9,1.1,2.0}) {
+            timing.render_frames=frames;
+            require(title_blur_alpha(cpu,178,0x4431F8)!=178,"Blur strength ignored a presentation rate away from the original cadence");
+        }
         ++checks;
     }
     // Scroll a real material through 8CA00/D7340, including the clock advance
@@ -1349,6 +1385,19 @@ unsigned check_presentation(Memory& memory) {
             presentation->begin(cpu,memory);title_presentation(cpu,memory,0x8EBC5,pose);
             require(!std::memcmp(memory.access(pose,64),replacement.data(),64),"A recycled prop slot inherited another body's motion");
             presentation->end(cpu,memory);memory.store(props+0xD4C,first);++checks;
+        }
+        // Catch-up updates skip draws: a prop's history spans the skipped steps and blends at (span-1)+fraction.
+        for(unsigned gap:{2U,3U,4U,5U}) for(unsigned fraction:{0U,1U,3U}) {
+            presentation->reset();timing={};timing.started=true;timing.step=1;
+            std::memcpy(memory.access(pose,64),start.data(),64);
+            presentation->begin(cpu,memory);title_presentation(cpu,memory,0x8EBC5,pose);presentation->end(cpu,memory);
+            timing.step+=gap;timing.remainder=733333333ULL*fraction/4;
+            std::memcpy(memory.access(pose,64),finish.data(),64);
+            presentation->begin(cpu,memory);title_presentation(cpu,memory,0x8EBC5,pose);
+            const float expected=gap<5?6.f*(float(gap-1)+fraction/4.f)/gap:6.f;
+            require(std::abs(std::bit_cast<float>(memory.load<std::uint32_t>(pose+48))-expected)<0.0001f,
+                "Prop history across skipped updates did not blend at its display time");
+            presentation->end(cpu,memory);++checks;
         }
     }
     // Compare projected prop records with the original builder at the same
@@ -1637,6 +1686,96 @@ unsigned check_presentation(Memory& memory) {
                 "Shared column anchoring moved a centered, independent or projected widget");++checks;
         }
         cpu.hud_layout=nullptr;std::memcpy(memory.access(0x3D8570,saved.size()),saved.data(),saved.size());
+    }
+    {
+        // Menu/HUD values are interpolated for presentations faster than the original cadence. A frame time
+        // within 5% of one original frame, including its timing jitter, draws the exact current values.
+        constexpr std::uint32_t node=0x3500,parameters=0x3600;
+        const auto set_x=[&](float value) {memory.store(parameters,std::bit_cast<std::uint32_t>(value));};
+        for(const auto [frames,interpolated]:std::array<std::pair<double,bool>,9>{{{0.5,true},{0.9,true},{0.94,true},{0.95,false},{0.96,false},
+                {0.99,false},{1.0,false},{1.01,false},{1.5,false}}}) {
+            presentation->reset();timing={};timing.started=true;timing.step=1;
+            for(unsigned i=1;i<8;++i) memory.store(parameters+i*4,std::bit_cast<std::uint32_t>(i==2||i==3?10.f:0.f));
+            set_x(100);
+            presentation->begin(cpu,memory);timing.render_frames=1;title_ui(cpu,memory,node,parameters);presentation->end(cpu,memory);
+            timing.step=2;timing.remainder=733333333/2;set_x(200);
+            presentation->begin(cpu,memory);timing.render_frames=frames;title_ui(cpu,memory,node,parameters);
+            require(std::bit_cast<float>(memory.load<std::uint32_t>(parameters))==(interpolated?150.f:200.f),
+                "UI interpolation did not follow the original-cadence tolerance");
+            presentation->end(cpu,memory);++checks;
+        }
+    }
+    {
+        // The widescreen HUD correction narrows a text node's width factor, and every outlined-text routine derives
+        // its copy offsets from it: 1.2 guest pixels become 0.9, which can miss every host pixel centre beside a glyph
+        // edge. Corrected nodes widen the offset to a floor of 1/s + 1/2 guest pixels at resolution scale s, never
+        // beyond the original offset; offsets that already resolve and other text are untouched.
+        HudLayout layout;Cpu text;text.hud_layout=&layout;
+        const auto rule=[&](float draw,float pixel,float x) {layout.draw_scale=draw;layout.pixel_scale=pixel;return title_outline_x(text,x);};
+        const auto close=[](float actual,double expected) {return std::abs(double(actual)-expected)<1e-5;};
+        require(rule(1,1,0.9f)==0.9f && rule(1,3,-0.9f)==-0.9f && rule(1,2,0)==0,"Uncorrected outlined text changed its outline offset");
+        struct Case {float draw,pixel;double base,expected;};
+        // x is the corrected offset base * draw. Base 1.2 is the label/score outline, base 1.0 the gauge text.
+        for(const auto sample:std::array<Case,12>{{{0.75f,1,1.2,1.2},{0.75f,2,1.2,1.0},{0.75f,3,1.2,0.9},{0.75f,1,1.0,1.0},{0.75f,2,1.0,1.0},
+                {0.75f,3,1.0,5.0/6},{4.f/7,1,1.2,1.2},{4.f/7,2,1.2,1.0},{4.f/7,3,1.2,5.0/6},{4.f/7,1,1.0,1.0},{4.f/7,2,1.0,1.0},{4.f/7,3,1.0,5.0/6}}}) {
+            const auto x=float(sample.base*sample.draw);
+            require(close(rule(sample.draw,sample.pixel,x),sample.expected) && close(rule(sample.draw,sample.pixel,-x),-sample.expected),
+                std::format("Corrected outline offset {} at correction {} and scale {} became {}, expected {}",
+                    x,sample.draw,sample.pixel,rule(sample.draw,sample.pixel,x),sample.expected));
+        }
+        require(close(rule(0.75f,2,0.95f),1.0) && close(rule(0.75f,3,1.3f),1.3) && close(rule(0.75f,1,0.4f),0.4/0.75),
+            "A corrected outline offset outside its widening range changed");
+        require(std::signbit(rule(0.75f,2,-0.f)) && rule(0.75f,2,0)==0 && std::isnan(rule(0.75f,2,std::numeric_limits<float>::quiet_NaN())) &&
+            rule(0.75f,2,std::numeric_limits<float>::infinity())==std::numeric_limits<float>::infinity() &&
+            rule(0.75f,2,-std::numeric_limits<float>::infinity())==-std::numeric_limits<float>::infinity(),"Degenerate outline offsets changed");
+        require(rule(0,2,0.9f)==0.9f && rule(-1,2,0.9f)==0.9f && rule(1,2,0.9f)==0.9f && rule(1.5f,2,0.9f)==0.9f &&
+            rule(std::numeric_limits<float>::quiet_NaN(),2,0.9f)==0.9f,"An invalid HUD correction changed outline offsets");
+        require(close(rule(0.75f,0,0.9f),1.2) && close(rule(0.75f,std::numeric_limits<float>::quiet_NaN(),0.9f),1.2),"An invalid resolution scale was not treated as 1x");
+        text.hud_layout=nullptr;
+        require(title_outline_x(text,0.9f)==0.9f,"Text without a HUD layout changed its outline offset");
+        text.hud_layout=&layout;
+        checks+=7;
+        // Run the compiled outlined-text routines with a real glyph run up to their first draw call (C2700/C29F0
+        // need the Xbox host's graphics provider) and read that corner copy's offsets from its arguments.
+        constexpr std::uint32_t outline_stack=0xBF00,font=0x1000,object=0x3000,counter=0x3040,node=0x3100,string=0x3300,glyphs=0x3400;
+        const auto bits=[](float value) {return std::bit_cast<std::uint32_t>(value);};
+        const auto number=[&](std::uint32_t address) {return std::bit_cast<float>(memory.load<std::uint32_t>(address));};
+        memory.store(font+4,bits(1.f));memory.store(font+0x1190,0x4000U);memory.store(font+0x1194,bits(1.f));memory.store(font+0x1198,glyphs);
+        // Text object: font, string, glyph scale (zero: no italic shear), then the outline offsets before node scaling.
+        // The number object of 1E7D0 starts with its value, then the font.
+        memory.store(object,font);memory.store(object+4,string);memory.store<std::uint32_t>(object+8,0);
+        memory.store(object+0x10,bits(1.3f));
+        memory.store<std::uint32_t>(counter,5);memory.store(counter+4,font);memory.store(counter+8,bits(1.f));
+        memory.store(counter+0x10,bits(1.3f));
+        for(const char glyph:{'P','5'}) for(unsigned i=0;i<5;++i) memory.store(glyphs+glyph*20+i*4,bits(std::array{0.3f,0.2f,6.f,0.5f,7.f}[i]));
+        memory.store<std::uint8_t>(string,'P');memory.store<std::uint8_t>(string+1,0);
+        for(const auto [at,value]:std::array<std::pair<unsigned,float>,4>{{{0,100.f},{4,50.f},{12,1.f},{16,1.f}}}) memory.store(node+at,bits(value));
+        memory.store<std::uint32_t>(node+0x1C,0xFFFFFFFFU);
+        struct Routine {std::uint32_t entry,draw,object;};
+        for(const auto routine:{Routine{0xBFE70,0xC2700,object},Routine{0xC0080,0xC29F0,object},Routine{0x1E7D0,0xC2700,counter}}) {
+            struct Native {float draw,pixel,width,base;double offset;};
+            // Uncorrected nodes keep base*width; corrected ones (0.75, ultrawide 4/7) follow the rule above.
+            for(const auto sample:std::array<Native,9>{{{1,1,1.f,1.2f,1.2},{1,3,0.75f,1.2f,0.9},{0.75f,1,0.75f,1.2f,1.2},{0.75f,2,0.75f,1.2f,1.0},
+                    {0.75f,3,0.75f,1.2f,0.9},{0.75f,3,0.75f,1.0f,5.0/6},{4.f/7,1,4.f/7,1.2f,1.2},{4.f/7,2,4.f/7,1.2f,1.0},{4.f/7,3,4.f/7,1.2f,5.0/6}}}) {
+                layout.draw_scale=sample.draw;layout.pixel_scale=sample.pixel;memory.store(node+8,bits(sample.width));
+                memory.store(object+0xC,bits(sample.base));memory.store(counter+0xC,bits(sample.base));
+                text.registers[esp]=outline_stack;memory.store<std::uint32_t>(outline_stack,0xABCDEF00);
+                memory.store(outline_stack+4,node);memory.store(outline_stack+8,routine.object);
+                ExecutionDiagnostic diagnostic;diagnostic.break_address=routine.draw;text.diagnostic=&diagnostic;
+                bool reached=false;
+                try {invoke_native(text,memory,routine.entry);}
+                catch(const NativeBoundary& boundary) {
+                    require(boundary.address==routine.draw,std::format("Outlined text failed before drawing: {}",boundary.what()));reached=true;
+                }
+                text.diagnostic=nullptr;
+                const auto x=number(text.registers[esp]+12),y=number(text.registers[esp]+16);
+                require(reached && std::abs(std::abs(x)-sample.offset)<0.00001 && std::abs(std::abs(y)-1.3)<0.00001,
+                    std::format("Outlined text at {:08X}: correction {}, scale {}, base {}: first copy offset ({}, {}), expected {}",
+                        routine.entry,sample.draw,sample.pixel,sample.base,x,y,sample.offset));
+                ++checks;
+            }
+        }
+        text.diagnostic=nullptr;layout.draw_scale=1;
     }
     return checks;
 }

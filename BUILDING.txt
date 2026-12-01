@@ -320,7 +320,7 @@ and Installation.zip (Linux/macOS sources) as the release assets.
 Windows x64 source build
 
 Clone the repository, double-click Install.cmd in the source folder, select the
-supported US Xbox XISO disc image and wait for setup. Click Launch game when it
+supported USA or European Xbox XISO disc image and wait for setup. Click Launch game when it
 finishes. Build.cmd remains an alias for the same builder.
 
 The source builder reuses compatible installed tools and automatically downloads missing
@@ -400,7 +400,7 @@ It is available before starting the game. Pack textures take priority over Clean
 HUD. Settings and enabled order save automatically. Open folder also allows
 manual installation/removal; Refresh updates the list after manual changes.
 
-Texture packs must be made for this recomp and the supported US game. Packs for
+Texture packs must be made for this recomp and the supported USA or European game (same disc files). Packs for
 other games or emulators need conversion. Initial image support is PNG, including
 transparency and higher resolutions, up to 4096x4096 and 64 MiB per PNG. At most
 2048 winning images and 512 MiB of prepared pixels, including smaller mip levels,
@@ -583,7 +583,7 @@ Use the Enabled checkboxes to choose mods. Expand a mod's name for its details.
 Short descriptions below the names explain what each mod changes.
 Enabled mods appear first; when several are enabled, use the up/down arrows to
 set their order. The lower enabled mod is used when files overlap. Check mods reports
-conflicts and checks file paths against your verified US disc. Changes apply on
+conflicts and checks file paths against your verified USA or European disc. Changes apply on
 game start/restart. No mods are enabled by default. Missing or invalid enabled
 mods stop startup with an explanation; disable or repair them to continue.
 
@@ -703,7 +703,12 @@ cmake --build --preset release
 
 Skip extraction for existing files: extraction refuses overwrites. Enabling
 B2_XBE also requires the effects image; B2_EFFECTS can override its local path.
-The target is verified against knowledge/supported_target.json.
+The target is verified against knowledge/supported_target.json. It lists the USA and European
+executables, whose sections are identical (CMake checks this), so one compiled code image serves
+both: B2_XBE may be either, and b2-tool verify accepts both. The European certificate reports game
+region 4. For a European executable, Game files > Game language (settings.cfg language=1 English,
+4 French, 3 German, 5 Spanish, 6 Italian; read when the game starts) selects the original
+language table. AV answers stay NTSC-M 60 Hz; the original PAL 50 Hz/576-line path is not offered.
 Debug uses: cmake --build --preset debug
 
 Static CPU generation
@@ -863,7 +868,7 @@ The cache binding creates Z: and a private title directory. Requested cache
 formatting affects only that title's cache. Storage rejects traversal and reparse
 points; saves remain persistent.
 
-To import a US Xbox profile, open Game files > Import Xbox Save and select the
+To import a USA or European Xbox profile, open Game files > Import Xbox Save and select the
 file named Profile 1, Profile 2 or Profile 3 in the extracted Xbox save folder.
 The importer verifies the profile checksum and signs a copy for this installation.
 It keeps the Xbox slot number when available, otherwise it uses a free slot.

@@ -131,8 +131,8 @@ void initialize_diagnostics() noexcept {
         log_file=CreateFileW(log_path.c_str(),FILE_APPEND_DATA,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(log_file==INVALID_HANDLE_VALUE) return;
         main_thread=GetCurrentThreadId();SetUnhandledExceptionFilter(fatal);std::atexit(shutdown);
-        diagnostic_record(std::format("{{\"type\":\"session_start\",\"pid\":{},\"utc\":\"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z\",\"target_sha256\":{},\"command\":{}}}",
-            GetCurrentProcessId(),time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,json(target::sha256),json(utf8(GetCommandLineW()))));
+        diagnostic_record(std::format("{{\"type\":\"session_start\",\"pid\":{},\"utc\":\"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z\",\"code_image\":{},\"command\":{}}}",
+            GetCurrentProcessId(),time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,json(target::id),json(utf8(GetCommandLineW()))));
     } catch(...) {} // Logging must not replace the original failure.
 }
 void diagnostic_record(std::string_view record) noexcept {

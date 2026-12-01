@@ -73,7 +73,7 @@ version_at_least() {
 }
 confirm() {
     [[ ${CI:-} == true ]] && return
-    local text='Setup downloads missing build tools, asks for your US Xbox Burnout 2 XISO, and builds the game in this folder. Existing saves, settings and imported music are preserved. Continue?'
+    local text='Setup downloads missing build tools, asks for your USA or European Xbox Burnout 2 XISO, and builds the game in this folder. Existing saves, settings and imported music are preserved. Continue?'
     case $dialog in
         macos) osascript "$root/cmake/install-dialog.applescript" confirm "$text" ;;
         linux) zenity --question --no-markup --title='Burnout 2 setup' --text="$text" --width=480 ;;
@@ -243,9 +243,9 @@ if [[ $mode == dependencies ]]; then printf '%s\n' 'Build tools are ready.'; exi
 if [[ -z $disc ]]; then
     case $dialog in
         macos) disc=$(osascript "$root/cmake/install-dialog.applescript" disc "$root") || { printf '%s\n' 'Setup cancelled.'; exit 0; } ;;
-        linux) disc=$(zenity --file-selection --title='Select your US Xbox Burnout 2 XISO' --file-filter='Xbox disc images | *.iso *.xiso *.ISO *.XISO' --file-filter='All files | *') || { printf '%s\n' 'Setup cancelled.'; exit 0; } ;;
-        kde) disc=$(kdialog --title 'Select your US Xbox Burnout 2 XISO' --getopenfilename "$HOME" '*.iso *.xiso *.ISO *.XISO|Xbox disc images') || { printf '%s\n' 'Setup cancelled.'; exit 0; } ;;
-        *) read -r -p 'Path to your US Xbox Burnout 2 XISO (without surrounding quotes): ' disc ;;
+        linux) disc=$(zenity --file-selection --title='Select your USA or European Xbox Burnout 2 XISO' --file-filter='Xbox disc images | *.iso *.xiso *.ISO *.XISO' --file-filter='All files | *') || { printf '%s\n' 'Setup cancelled.'; exit 0; } ;;
+        kde) disc=$(kdialog --title 'Select your USA or European Xbox Burnout 2 XISO' --getopenfilename "$HOME" '*.iso *.xiso *.ISO *.XISO|Xbox disc images') || { printf '%s\n' 'Setup cancelled.'; exit 0; } ;;
+        *) read -r -p 'Path to your USA or European Xbox Burnout 2 XISO (without surrounding quotes): ' disc ;;
     esac
 fi
 [[ -f $disc ]] || { printf 'Disc image does not exist: %s\n' "$disc" >&2; exit 1; }

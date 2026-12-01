@@ -80,7 +80,8 @@ Mod read_mod(const std::filesystem::path& directory,unsigned& entries,bool impor
             else throw std::runtime_error("Unknown mod.cfg field: "+field);
         }
         if(format!="1") throw std::runtime_error("Unsupported mod format; format=1 is required.");
-        if(target_id!=target::id) throw std::runtime_error("Mod target does not match "+std::string(target::id)+'.');
+        // The listed releases share one code image and one set of disc files, so a mod written for any of them applies to all.
+        if(!target::find_id(target_id)) throw std::runtime_error("Mod target is not a supported release; use target="+std::string(target::id)+'.');
         if(!type.empty() && type!="texture-pack" && type!="script") throw std::runtime_error("Unknown mod type: "+type);
         mod.texture_pack=type=="texture-pack";
         if(mod.texture_pack && declared_id.empty()) throw std::runtime_error("Texture pack mod.cfg needs an id field.");
@@ -174,9 +175,8 @@ std::string create_mod(const std::filesystem::path& directory,std::string_view n
     return "{\"format\":\"b2-create-mod-v1\",\"directory\":"+json(path_text(path))+",\"target\":"+json(target::id)+'}';
 }
 std::string install_modding_test(const std::filesystem::path& disc_path,const std::filesystem::path& root) {
-    Disc disc(disc_path);const auto executable=disc.find("default.xbe");
-    if(executable.size!=target::file_size || disc.sha256(executable)!=target::sha256)
-        throw std::runtime_error("Test Mod installation requires the verified supported disc.");
+    Disc disc(disc_path);
+    if(!disc.executable()) throw std::runtime_error("Test Mod installation requires the verified supported disc.");
     const auto directory=std::filesystem::absolute(root).lexically_normal();
     if(!std::filesystem::exists(directory)) {
         plain_directory(directory.parent_path());std::filesystem::create_directory(directory);
@@ -346,9 +346,8 @@ std::string Mods::report() const {
     report<<"]}";return report.str();
 }
 std::string inspect_mods(const std::filesystem::path& disc_path,const std::filesystem::path& root,std::span<const std::string> enabled) {
-    Disc disc(disc_path);const auto executable=disc.find("default.xbe");
-    if(executable.size!=target::file_size || disc.sha256(executable)!=target::sha256)
-        throw std::runtime_error("Mod inspection requires the verified supported disc.");
+    Disc disc(disc_path);
+    if(!disc.executable()) throw std::runtime_error("Mod inspection requires the verified supported disc.");
     return Mods(root,enabled,disc).report();
 }
 }

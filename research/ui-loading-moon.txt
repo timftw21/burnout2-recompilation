@@ -617,3 +617,34 @@ codes (26 shapes plus eight aliases), upright and italic at 0.67x, 1.91x and
 exactly. Both offscreen D3D11 runs reported zero graphics errors and zero shader
 compilations; texture reset released the atlas. Inspected symbol comparisons and
 the native text renders. No game boot, computer use or gameplay benchmark ran.
+Outlined HUD text offsets, 2026-11-30
+
+The widescreen HUD correction (C1306) scales a node's width factor by 0.75 (4/7 ultrawide). Every outlined-text
+routine derives its outline copy offsets from that factor, so 1.2 guest pixels became 0.9 (1.0 became 0.75). At 1x the
+strip between a black copy and the white glyph can then hold no pixel centre, and a glyph loses its outline on one
+side (P of POS left, the last 5 of the score and the E of SCORE right). The edge-midpoint copies added by Clean HUD
+at C0042/C0361 do not cover this and now run only with Clean HUD (off draws the original four corner copies).
+
+Bounded scans of the original .text (call sites of the glyph-run primitives C2700/C29F0/C2280, four-pass sign loops,
+sign-times-offset idioms) found fifteen outlined-text routines: BFE70 and C0080 (labels), 1E7D0 and 1D1E0 (numbers),
+205B0 (lap list), 23B70 (score), 22A60, 217E0, 28140, a text routine at 26A40 (callback; strings P1-P4, Cur, Bst)
+and the gauge/meter text routines around 24440, 24CF9, 25620, 25C22 and 26299. Those that draw through C2700/C29F0
+pass the copy's horizontal offset as the third argument (x; the fourth is y), so every call site applies the rule
+below to it and leaves the caller's argument slot unchanged; the Clean HUD midpoint copies use the same rule. 217E0,
+28140 and the gauge loops add the offset to glyph positions themselves: nine verified x87 loads of the stored offset
+(2199C 28237 246F2 249C1 24D3F 2565E 25C66 25F5B 262D8) receive the same value. Nodes without a correction (4:3,
+menus) are untouched. An italic copy passes shear plus offset as one value; the rule applies to that value.
+
+Rule: x' = sign(x) * min(|x| / correction, max(|x|, 1/s + 1/2)) with s the resolution scale. The offset is widened
+toward its original value only until it resolves: it becomes the original at 1x (floor 1.5), 1.0 at 2x, stays 0.9 at
+3x (0.83 for ultrawide), so 2x and 3x keep the narrowed look wherever it already resolves.
+
+Rule choice (raster model of the host's snapped quads, validated pixel for pixel at 1x; every glyph cell of the
+atlas, seven glyph scales seen in captures, 16 sub-pixel phases, 1x/2x/3x, corrections 0.75 and 4/7; edge
+darkness within 2 pixels plus the texel ramp outside the outermost white pixel; baseline = the same glyphs drawn in
+4:3 at the same scale). With the window equalised (both use the baseline glyph's texel size) the rule passes all 14
+glyph-scale/correction combinations at 1x, 2x and 3x, with mean miss rates of 21.7/23.0% (1x), 16.6/17.5% (2x) and
+19.0/19.7% (3x) at 0.75 against baselines of 30.0/31.6%, 26.3/27.6% and 27.6/28.7% (left/right). The previous
+floor at one host pixel failed 3, 3 and 0 of 7 combinations at 0.75 and 1, 4 and 1 at 4/7 (1x, 2x, 3x). Window
+mismatch (the corrected glyph's smaller texel ramp) had made 3x look 2.5 points worse than 4:3; it is not real.
+With Clean HUD off the original atlas is used at every resolution scale, so its texel ramp widens with the scale.

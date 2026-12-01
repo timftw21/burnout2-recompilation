@@ -138,8 +138,9 @@ object+4. A97FF's original bytes are 89442410.
 Keeping the same history weight per display shortened the blur at high refresh.
 Only its emitted alpha now changes: alpha(display) = alpha(original) raised to
 elapsed_original_frames. Byte rounding carries forward to prevent quantization
-from changing decay at very high rates. Disabled/full strength and the original
-cadence remain exact. The filter's original pass, input surface, state transitions
+from changing decay at very high rates. Disabled/full strength are exact, and a frame
+time within 2% of one original frame counts as the original cadence (see 2026-11-30:
+a real presentation never measures exactly 1). The filter's original pass, input surface, state transitions
 and original PAL adjustment remain intact; no GPU passes or frame allocations
 were added. Scene changes reset the visual clock and rounding residue.
 
@@ -150,7 +151,8 @@ original 8C8D0/EA0E0 rotation path at 30/50/60/144/360/1000 FPS and changing
 cadence, in PAL/NTSC, normal/slow motion, paused/running, and duplicate views.
 They compare with original fixed-cadence rotations, including the original
 approximate RSQRTSS axis normalization. Blur retention over equal elapsed time,
-byte-rounding carry, original cadence and zero/full-strength cases pass.
+byte-rounding carry, original cadence (exactly 1 and within the 2% tolerance) and
+zero/full-strength cases pass.
 
 The 48-second functional launch-to-race run completed normally, with no audio
 error or runtime shader compilation. Its final frame shows Airport Terminal 3
@@ -364,7 +366,8 @@ C1210 composes each node's eight float position/size/colour values at
 C1230..C1299 and calls its original drawing callback at C1306. Retain consecutive
 values by node and sample them at the presentation fraction, before widescreen
 anchoring. Original queue records, text and texture contents remain unchanged.
-Original cadence and catch-up gaps use exact current values. Changed callback,
+Original cadence (frame time within 5% of one original frame; 2026-11-30) and
+catch-up gaps use exact current values. Changed callback,
 parent or payload identity, allocation at C14C7 and scene resets discard history.
 Values changed within the same simulation tick also bypass interpolation, so
 already draw-driven animation is not sampled a second time.
@@ -802,3 +805,41 @@ memory.json and images in build/checks/text-memory-20261029. The rebuilt Release
 also passes the hidden-window diagnostic with zero runtime shader compilations;
 the user's achievement file remains byte-identical across that check. No
 gameplay automation or benchmark was run.
+
+Original-rate presentation timing, 2026-11-30
+
+Findings (bounded offline models of cpu.cpp title_timing, Presentation::matrix and
+the app's absolute-deadline pacer; not game runs): a presentation limit of 60 Hz,
+V-sync on a 60 Hz monitor, or V-sync with a 60 Hz limit on a faster monitor, did not
+give exactly one fixed update per frame. A scene or loading change started the
+schedule on a step boundary (remainder 0), so any frame arriving a little earlier
+than the first ran no update and the next ran two. The phase then stayed near that
+boundary for the whole scene. With +-0.2 ms of jitter 14-23% of frames were 0- or
+2-update frames. The camera and car histories are sampled at every update boundary
+and stayed smooth, but histories sampled only when drawn (ghost 7BEDE, traffic 9B380,
+props 8EBC5, shadows 78C10, car-select 2E280) saw a two-step gap, reset, and drew the
+newest pose alone: the ghost jumped ahead and back on those frames. Menu/HUD
+interpolation (render_frames >= 1) and the blur's exact-cadence shortcut
+(frames == 1) flipped per frame because a measured frame time is 1 plus jitter.
+
+Changes: (1) Scene and loading schedules start half a step in (elapsed 1.5 steps), so
+original-rate frames stay a half step from any boundary. Total update counts are
+unchanged. (2) Draw-time pose and preview histories keep a span: samples up to four
+steps apart pair, and a frame displays (span - 1 + fraction) / span of the way from
+the older sample; beyond four steps the history restarts. (3) Frame times within 5%
+of one original frame skip menu/HUD interpolation (they draw the exact current
+values), and within 2% use the original blur strength with its rounding carry cleared.
+Higher presentation rates are unaffected: they run at most one update per frame, so
+spans stay 1 and the fractions are unchanged.
+
+Validation: the native timing check now adds deterministic +-0.2 ms jitter to every
+presentation rate and requires exactly one update (and one loading step) per frame at
+the original rate; the ghost and props checks add 2-5 step gaps; blur and UI checks
+cover frame times of 0.5-2.0 original frames. Offline model of 36000 frames x 12
+runs (wake/present/work jitter 20/60/40-90 us): limit 60, V-sync off: 0-/2-update
+frames 16.0%/16.0% -> 0%/0%, ghost-hitch frames 32% -> 0%; V-sync 60.000 Hz:
+10.2%/10.2% -> 0%/0%; V-sync 59.94/60.01 Hz: unchanged 0.01%/0.11% and 0.04%/0.03%
+(a rate mismatch drops or repeats one step per 1/|error| frames) with ghost hitches
+0.2%/0.05% -> 0%; 144 Hz V-sync with a 60 Hz limit: 21%/21% -> 0%/0%. 144/240/360 Hz
+limits show no change. A 60 Hz limit on a 144 Hz V-sync display still alternates
+two and three vblanks per frame, which no game-side change can remove.

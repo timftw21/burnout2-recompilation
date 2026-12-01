@@ -613,7 +613,7 @@ void choose(bool folder) {
     ComPtr<IFileOpenDialog> dialog;checked_hr(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)),"Cannot open the file picker");
     DWORD options=0;dialog->GetOptions(&options);
     dialog->SetOptions(options|FOS_FORCEFILESYSTEM|(folder?FOS_PICKFOLDERS:FOS_FILEMUSTEXIST));
-    dialog->SetTitle(folder?L"Choose an installation folder":L"Select your US Burnout 2 Xbox XISO disc image");
+    dialog->SetTitle(folder?L"Choose an installation folder":L"Select your USA or European Burnout 2 Xbox XISO disc image");
     const COMDLG_FILTERSPEC filter[]={{L"Xbox disc images (*.iso;*.xiso)",L"*.iso;*.xiso"},{L"All files",L"*.*"}};
     if(!folder) dialog->SetFileTypes(2,filter);
     const auto result=dialog->Show(window);if(result==HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
@@ -669,7 +669,7 @@ void paint(HDC dc) {
         L"BURNOUT 2: POINT OF IMPACT  ·  Select your copy of the game and get ready to race.",{100,70,850,106},muted,font_small);
     if(!uninstalling) {
         draw_text(dc,L"YOUR GAME IMAGE",{form_left,140,form_right,162},accent_label,font_small);
-        draw_text(dc,L"Use the US Xbox release as an XISO image (.iso or .xiso). It is verified before installation.",{form_left,214,form_right,242},muted,font_small);
+        draw_text(dc,L"Use the USA or European Xbox release as an XISO image (.iso or .xiso). It is verified before installation.",{form_left,214,form_right,242},muted,font_small);
         draw_text(dc,L"INSTALLATION FOLDER",{form_left,254,form_right,276},accent_label,font_small);
     } else draw_text(dc,L"Remove the installed program and its copied game files. Your original ISO, saved games, preferences and mods are kept.",{40,140,824,215},text_color,font);
     std::wstring phase,error;unsigned percent,stage;bool running,complete;

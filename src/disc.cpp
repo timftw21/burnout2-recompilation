@@ -101,6 +101,11 @@ std::string Disc::sha256(const DiscEntry& entry) {
     return hash(file_,entry.sector*sector_size,entry.size);
 }
 
+const target::Executable* Disc::executable() {
+    const auto entry = lookup("default.xbe");
+    return entry && !entry->directory() && target::accepts_size(entry->size) ? target::find(entry->size, sha256(*entry)) : nullptr;
+}
+
 std::vector<DiscEntry> Disc::list(std::string_view directory_path) { return directory(find(directory_path)); }
 void Disc::extract(std::string_view path, const std::filesystem::path& output) {
     const auto entry = find(path);

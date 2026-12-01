@@ -96,7 +96,7 @@ void initialize_diagnostics() noexcept {
 #else
         constexpr auto platform="linux-x86_64";
 #endif
-        diagnostic_record(std::format("{{\"type\":\"session_start\",\"pid\":{},\"platform\":{},\"target_sha256\":{}}}",getpid(),json(platform),json(target::sha256)));
+        diagnostic_record(std::format("{{\"type\":\"session_start\",\"pid\":{},\"platform\":{},\"code_image\":{}}}",getpid(),json(platform),json(target::id)));
     } catch(...) {}
 }
 void diagnostic_record(std::string_view text) noexcept {

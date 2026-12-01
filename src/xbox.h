@@ -14,6 +14,7 @@ struct GameSettings {
     unsigned draw_distance=1;
     unsigned camera_fov=100;
     bool loop_track=false;
+    unsigned resolution_scale=1;
 };
 struct XboxHost {
     Renderer* renderer=nullptr;
@@ -30,6 +31,10 @@ struct XboxHost {
     bool audio_output=true;
     unsigned draw_distance=1;
     unsigned camera_fov=100;
+    unsigned resolution_scale=1;
+    // XC_LANGUAGE answered to the title: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian.
+    // The original game reads it once at start-up and honours it only for a European (region 4) executable.
+    unsigned language=1;
     std::filesystem::path custom_music_root;
     std::filesystem::path imported_tracks;
     std::filesystem::path mods_root;

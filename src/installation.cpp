@@ -10,11 +10,12 @@
 
 namespace b2 {
 namespace {
-DiscEntry verified(Disc& disc) {
-    const auto entry=disc.find("default.xbe");
-    if(entry.size!=target::file_size || disc.sha256(entry)!=target::sha256)
-        throw std::runtime_error("Select the supported US Xbox release of Burnout 2: Point of Impact.");
-    return entry;
+struct VerifiedDisc {DiscEntry entry;const target::Executable* executable;};
+VerifiedDisc verified(Disc& disc) {
+    const auto* executable=disc.executable();
+    if(!executable)
+        throw std::runtime_error("Select a supported USA or European Xbox release of Burnout 2: Point of Impact.");
+    return {disc.find("default.xbe"),executable};
 }
 void replace_file(const std::filesystem::path& temporary,const std::filesystem::path& output) {
 #ifdef _WIN32
@@ -60,27 +61,28 @@ std::filesystem::path real_folder(const std::filesystem::path& path) {
 #endif
 }
 void extract_game_executable(const std::filesystem::path& iso,const std::filesystem::path& directory) {
-    Disc disc(iso);verified(disc);
+    Disc disc(iso);const auto executable=verified(disc).executable;
     const auto local=real_folder(directory)/"data/local";
     std::filesystem::create_directories(local);
-    if(std::filesystem::exists(local/"default.xbe") && std::filesystem::file_size(local/"default.xbe")==target::file_size) {
-        File existing(local/"default.xbe");if(hash(existing,0,existing.size())==target::sha256) return;
+    // An executable from the other accepted release is replaced by the selected disc's.
+    if(std::filesystem::exists(local/"default.xbe") && std::filesystem::file_size(local/"default.xbe")==executable->file_size) {
+        File existing(local/"default.xbe");if(hash(existing,0,existing.size())==executable->sha256) return;
     }
     Temporary extracted(local/"default.xbe.installing");disc.extract("default.xbe",extracted.path);
-    {File check(extracted.path);if(hash(check,0,check.size())!=target::sha256) throw std::runtime_error("Extracted game executable failed verification.");}
+    {File check(extracted.path);if(hash(check,0,check.size())!=executable->sha256) throw std::runtime_error("Extracted game executable failed verification.");}
     replace_file(extracted.path,local/"default.xbe");
 }
 std::string verify_install_disc(const std::filesystem::path& path,const InstallProgress& progress) {
     if(progress) progress(0,"Checking your game image");
-    Disc disc(path);verified(disc);
+    Disc disc(path);const auto executable=verified(disc).executable;
     if(progress) progress(100,"Game image verified");
-    return std::format("{{\"format\":\"b2-install-disc-v1\",\"passed\":true,\"source_sha256\":{},\"disc_bytes\":{}}}",json(target::sha256),disc.size());
+    return std::format("{{\"format\":\"b2-install-disc-v1\",\"passed\":true,\"source_sha256\":{},\"release\":{},\"disc_bytes\":{}}}",json(executable->sha256),json(executable->label),disc.size());
 }
 std::string install_game_files(const std::filesystem::path& iso,const std::filesystem::path& directory,InstallDisc location,
                                const InstallProgress& progress,const std::atomic_bool* cancel) {
     const auto cancelled=[&] {if(cancel && cancel->load()) throw std::runtime_error("Installation cancelled. Your original game image and saves were kept.");};
     cancelled();
-    Disc disc(iso);const auto entry=verified(disc);
+    Disc disc(iso);const auto [entry,executable_target]=verified(disc);
     const auto root=real_folder(directory);
     if(root==root.root_path()) throw std::runtime_error("Choose a folder rather than the top of a drive.");
     const auto local=real_folder(root/"data/local");
@@ -113,7 +115,7 @@ std::string install_game_files(const std::filesystem::path& iso,const std::files
             if(progress && percent!=previous) {progress(percent,"Copying your game image");previous=percent;}
         }
         output.close();cancelled();
-        {Disc copied(temporary.path);verified(copied);}
+        {Disc copied(temporary.path);if(verified(copied).executable!=executable_target) throw std::runtime_error("The copied game image does not match the selected disc.");}
 #ifdef _WIN32
         if(!MoveFileExW(temporary.path.c_str(),image.c_str(),MOVEFILE_WRITE_THROUGH))
             throw std::runtime_error(std::format("Cannot publish game image (Windows error {}).",GetLastError()));
@@ -123,13 +125,13 @@ std::string install_game_files(const std::filesystem::path& iso,const std::files
     }
     cancelled();
     Temporary extracted(local/"default.xbe.installing");disc.extract("default.xbe",extracted.path);
-    {File check(extracted.path);if(hash(check,0,check.size())!=target::sha256) throw std::runtime_error("Extracted game executable failed verification.");}
+    {File check(extracted.path);if(hash(check,0,check.size())!=executable_target->sha256) throw std::runtime_error("Extracted game executable failed verification.");}
     const auto path=path_text(location==InstallDisc::reference?disc_path:std::filesystem::path("data/local/game.iso"));
     if(path.find_first_of("\r\n")!=std::string::npos) throw std::runtime_error("The game-image path contains a line break.");
     Temporary configured(local/"settings.cfg.installing");
     write_text(configured.path,"xbe=data/local/default.xbe\ndisc="+path+'\n'+preferences,false);
     cancelled();replace_file(extracted.path,executable);replace_file(configured.path,settings);
     if(progress) progress(100,"Game files ready");
-    return std::format("{{\"format\":\"b2-install-files-v1\",\"passed\":true,\"source_sha256\":{},\"copied_disc\":{},\"directory\":{}}}",json(target::sha256),copy_disc,json(path_text(root)));
+    return std::format("{{\"format\":\"b2-install-files-v1\",\"passed\":true,\"source_sha256\":{},\"release\":{},\"copied_disc\":{},\"directory\":{}}}",json(executable_target->sha256),json(executable_target->label),copy_disc,json(path_text(root)));
 }
 }

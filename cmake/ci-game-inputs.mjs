@@ -7,12 +7,12 @@ import {join, resolve} from 'node:path';
 
 const names = ['default.xbe', 'b2distfx.bin'];
 const prefix = 'B2_CI_INPUTS_';
-const target = JSON.parse(readFileSync('knowledge/supported_target.json')).targets[0];
+const targets = JSON.parse(readFileSync('knowledge/supported_target.json')).targets;
 function verify(files) {
     const executable = files['default.xbe'];
-    if (executable.length !== target.file_size ||
-        createHash('sha256').update(executable).digest('hex').toUpperCase() !== target.file_sha256)
-        throw new Error('CI executable does not match the supported target.');
+    const sha256 = createHash('sha256').update(executable).digest('hex').toUpperCase();
+    if (!targets.some(target => executable.length === target.file_size && sha256 === target.file_sha256))
+        throw new Error('CI executable does not match a supported target.');
     if (files['b2distfx.bin'].length !== 21756)
         throw new Error('CI effects image has the wrong size.');
 }

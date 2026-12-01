@@ -9,23 +9,28 @@
 #include <stdexcept>
 
 namespace b2 {
-Xbe::Xbe(const std::filesystem::path& path) : file_(path) {
-    const auto header = file_.read(0, 0x178);
-    if (u32(header, 0) != 0x48454258) throw std::runtime_error("Not an Xbox executable");
-    if (file_.size() > 64 * 1024 * 1024) throw std::runtime_error("Executable exceeds 64 MiB inspection limit");
+Xbe::Xbe(const std::filesystem::path& path) {
+    {
+        File file(path);
+        if (u32(file.read(0, 0x178), 0) != 0x48454258) throw std::runtime_error("Not an Xbox executable");
+        // Enforce the inspection limit before reading the whole file.
+        if (file.size() > 64 * 1024 * 1024) throw std::runtime_error("Executable exceeds 64 MiB inspection limit");
+        bytes_ = file.read(0, static_cast<std::size_t>(file.size()));
+    }
+    const auto header = view(0, 0x178);
     base = u32(header, 0x104);
     headers_size_ = u32(header, 0x108);
     image_size = u32(header, 0x10C);
     const auto image_header_size = u32(header, 0x110);
     if (image_header_size < header.size() || headers_size_ < image_header_size ||
-        headers_size_ > file_.size() || image_size < headers_size_ || image_size > 128 * 1024 * 1024 ||
+        headers_size_ > bytes_.size() || image_size < headers_size_ || image_size > 128 * 1024 * 1024 ||
         static_cast<std::uint64_t>(base) + image_size > 0x100000000ULL)
         throw std::runtime_error("Invalid executable header sizes");
     const auto section_count = u32(header, 0x11C);
     if (!section_count || section_count > 256) throw std::runtime_error("Invalid section count");
     const auto table_address = u32(header, 0x120);
     const auto table_offset = file_offset(table_address, section_count * 56);
-    const auto table = file_.read(table_offset, section_count * 56);
+    const auto table = view(table_offset, section_count * 56);
     std::vector<std::uint32_t> names;
     for (std::uint32_t i = 0; i < section_count; ++i) {
         const auto offset = i * 56;
@@ -41,7 +46,7 @@ Xbe::Xbe(const std::filesystem::path& path) : file_(path) {
             static_cast<std::uint64_t>(section.address) + section.size >
                                       static_cast<std::uint64_t>(base) + image_size)
             throw std::runtime_error("Section lies outside the executable image");
-        file_.check(section.raw_offset, section.raw_size);
+        view(section.raw_offset, section.raw_size);
         for (const auto& previous : sections) {
             if (section.size && previous.size && section.address < static_cast<std::uint64_t>(previous.address) + previous.size &&
                 previous.address < static_cast<std::uint64_t>(section.address) + section.size)
@@ -53,11 +58,12 @@ Xbe::Xbe(const std::filesystem::path& path) : file_(path) {
     for (std::size_t i = 0; i < sections.size(); ++i) sections[i].name = name(names[i]);
 
     const auto certificate_address = u32(header, 0x118);
-    const auto certificate = file_.read(file_offset(certificate_address, 0xB0), 0xB0);
+    const auto certificate = view(file_offset(certificate_address, 0xB0), 0xB0);
     if (u32(certificate, 0) < certificate.size()) throw std::runtime_error("Truncated certificate");
     file_offset(certificate_address, u32(certificate, 0));
     title_id = u32(certificate, 8);
     title_version = u32(certificate, 0xAC);
+    game_region = u32(certificate, 0xA0);
     std::u16string wide_title;
     for (std::size_t i = 0; i < 40; ++i) {
         const auto value = u16(certificate, 0xC + i * 2);
@@ -120,7 +126,13 @@ Xbe::Xbe(const std::filesystem::path& path) : file_(path) {
             tls->callbacks.push_back(callback);
         }
     }
-    sha256 = hash(file_, 0, file_.size());
+    sha256 = hash(Bytes(bytes_));
+}
+
+Bytes Xbe::view(std::uint64_t offset, std::uint64_t count) const {
+    if (offset > bytes_.size() || count > bytes_.size() - offset)
+        throw std::runtime_error(std::format("Read outside file: offset {}, size {}", offset, count));
+    return Bytes(bytes_).subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(count));
 }
 
 std::uint64_t Xbe::file_offset(std::uint32_t address, std::size_t count) const {
@@ -138,17 +150,22 @@ std::string Xbe::name(std::uint32_t address) {
     std::string result;
     for (std::uint32_t i = 0; i < 64; ++i) {
         if (address > UINT32_MAX - i) throw std::runtime_error("Section name address overflow");
-        const auto value = file_.read(file_offset(address + i, 1), 1)[0];
+        const auto value = view(file_offset(address + i, 1), 1)[0];
         if (value == std::byte{}) return result;
         result += static_cast<char>(std::to_integer<unsigned char>(value));
     }
     throw std::runtime_error("Unterminated section name");
 }
 
-bool Xbe::supported() const { return file_.size() == target::file_size && sha256 == target::sha256; }
+const target::Executable* Xbe::accepted() const {
+    // The hash identifies the bytes; the certificate fields must also agree with the audited record.
+    const auto* executable = target::find(bytes_.size(), sha256);
+    return executable && executable->version == title_version && executable->region == game_region ? executable : nullptr;
+}
 std::vector<std::byte> Xbe::data(std::uint32_t address, std::size_t count) {
     if (!count || count > 64 * 1024) throw std::runtime_error("Executable data read must be 1..65536 bytes");
-    return file_.read(file_offset(address, count), count);
+    const auto bytes = view(file_offset(address, count), count);
+    return {bytes.begin(), bytes.end()};
 }
 const KernelImport* Xbe::kernel_import(std::uint32_t address) const {
     const auto found = std::ranges::lower_bound(imports, address, {}, &KernelImport::address);
@@ -159,7 +176,7 @@ void Xbe::load(std::span<std::byte> destination, bool preload_only) {
     if (non_kernel_imports) throw std::runtime_error("Non-kernel imports need loader bindings");
     if (destination.size() != image_size) throw std::runtime_error("Executable image buffer has the wrong size");
     std::fill(destination.begin(), destination.end(), std::byte{});
-    file_.read(0, destination.first(headers_size_));
+    std::ranges::copy(view(0, headers_size_), destination.begin());
     for (const auto& section : sections) {
         if (preload_only && !section.preloaded()) continue;
         load_section(section,destination.subspan(section.address-base,section.size));
@@ -168,7 +185,8 @@ void Xbe::load(std::span<std::byte> destination, bool preload_only) {
 void Xbe::load_section(const Section& section,std::span<std::byte> destination) {
     if(!supported() || destination.size()!=section.size) throw std::runtime_error("Invalid executable section load");
     std::fill(destination.begin(),destination.end(),std::byte{});
-    file_.read(section.raw_offset,destination.first(std::min(section.size,section.raw_size)));
+    const auto count = std::min(section.size, section.raw_size);
+    std::ranges::copy(view(section.raw_offset, count), destination.begin());
 }
 const Section& Xbe::code_section(std::uint32_t address) const {
     for (const auto& section : sections)
@@ -181,7 +199,7 @@ std::size_t Xbe::code_bytes(std::uint32_t address, std::span<std::byte> output) 
     const auto& section = code_section(address);
     const auto available = std::min(section.size, section.raw_size) - (address - section.address);
     const auto count = std::min<std::size_t>(available, output.size());
-    file_.read(file_offset(address, count), output.first(count));
+    std::ranges::copy(view(file_offset(address, count), count), output.begin());
     return count;
 }
 
@@ -189,9 +207,12 @@ std::string Xbe::report() {
     std::ostringstream out;
     out << "{\"format\":\"b2-xbe-v1\",\"title\":" << json(title)
         << ",\"title_id\":" << json(hex32(title_id)) << ",\"title_version\":" << title_version
-        << ",\"file_size\":" << file_.size() << ",\"sha256\":" << json(sha256)
+        << ",\"file_size\":" << bytes_.size() << ",\"sha256\":" << json(sha256)
         << ",\"supported\":" << (supported() ? "true" : "false")
-        << ",\"expected_target\":" << json(target::id) << ",\"expected_sha256\":" << json(target::sha256)
+        << ",\"game_region\":" << game_region;
+    if (const auto* executable = accepted()) out << ",\"target\":" << json(executable->id) << ",\"release\":" << json(executable->label);
+    else out << ",\"target\":null,\"release\":null";
+    out << ",\"expected_target\":" << json(target::id) << ",\"expected_sha256\":" << json(target::sha256)
         << ",\"encoding\":" << json(encoding) << ",\"base\":" << json(hex32(base))
         << ",\"image_size\":" << image_size << ",\"entry\":" << json(hex32(entry))
         << ",\"kernel_thunks\":" << json(hex32(kernel_thunks))
@@ -220,7 +241,7 @@ std::string Xbe::report() {
         const auto& section = sections[i];
         const std::uint32_t size = section.raw_size;
         const auto prefix = std::as_bytes(std::span(&size, 1));
-        const auto actual = hash(file_, section.raw_offset, section.raw_size, true, prefix);
+        const auto actual = hash(view(section.raw_offset, section.raw_size), true, prefix);
         if (i) out << ',';
         out << "{\"name\":" << json(section.name) << ",\"address\":" << json(hex32(section.address))
             << ",\"flags\":" << json(hex32(section.flags)) << ",\"preloaded\":" << (section.preloaded()?"true":"false")

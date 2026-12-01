@@ -117,7 +117,7 @@ struct Fixture {
 }
 std::string check_prediction(const std::filesystem::path& path,const std::filesystem::path& output) {
     if(std::filesystem::exists(output)) throw std::runtime_error("Prediction checks require a fresh output directory");
-    Xbe image(path);require(image.supported(),"Prediction checks require the verified US target");
+    Xbe image(path);require(image.supported(),"Prediction checks require a verified USA or European executable");
     const auto started=std::chrono::steady_clock::now();
     unsigned checks=0,replayed=0;bool entries_verified=false;
     std::ostringstream results;
@@ -134,8 +134,8 @@ std::string check_prediction(const std::filesystem::path& path,const std::filesy
         require(u32(image.data(0x295E08+0x14,4),0)==0x66410,"Original car-body update table differs");
         for(const auto address:{0x5AD00U,0x66410U,0x822B0U,0x74000U,0x88850U,0x88890U,0xD7240U,0xD73B0U}) {
             const auto found=std::ranges::lower_bound(compiled_batch,address,{},&CompiledFunction::address);
-            require(found!=compiled_batch.end() && found->address==address && found->source_sha256==image.sha256,
-                "Required original function was not compiled from this image");
+            require(found!=compiled_batch.end() && found->address==address && found->source_sha256==target::sha256,
+                "Required original function was not compiled from the supported code image");
         }
         entries_verified=true;
     });

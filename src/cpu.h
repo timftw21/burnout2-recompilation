@@ -57,6 +57,9 @@ struct HudLayout {
     std::uint32_t list=0;
     std::uint64_t active=0;
     float scale=1,root_scale=1,root_x=0;
+    // Horizontal correction of the HUD node whose draw callback is running (1 outside one), and the
+    // host render-target pixels per guest pixel (resolution scale).
+    float draw_scale=1,pixel_scale=1;
     std::array<float,33> anchors{};
     std::array<float,2> clip_transform{1,0};
     std::array<float,2> transform(std::uint32_t queue) const {
@@ -146,6 +149,8 @@ void skip_title_intro(Cpu&,Memory&);
 void title_timing(Cpu&,Memory&);
 bool title_hud_gauges(Memory&);
 void title_hud_widget(Cpu&,Memory&);
+// Horizontal outline copy offset of the text drawn by a corrected HUD node, widened where the correction no longer resolves.
+float title_outline_x(const Cpu&,float x);
 void title_loading(Cpu&,Memory&,bool update);
 std::uint32_t title_loading_fade(Cpu&,Memory&);
 void title_presentation(Cpu&,Memory&,std::uint32_t site,std::uint32_t object=0);

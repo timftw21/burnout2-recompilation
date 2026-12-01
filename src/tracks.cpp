@@ -603,8 +603,7 @@ std::string import_interstate(const std::filesystem::path& burnout,const std::fi
     Disc source(burnout),target(burnout2);
     require(source.sha256(source.find("default.xbe"))=="42BD7D38FEB39C17783197C4433435BFC06D8F5872D6F4B45048D9DAAC82013B",
         "the Burnout disc does not match the supported US Xbox release");
-    require(target.sha256(target.find("default.xbe"))=="B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF",
-        "the Burnout 2 disc does not match the supported release");
+    require(target.executable()!=nullptr,"the Burnout 2 disc does not match a supported USA or European release");
     const auto world=source.find("tracks/usa2/usa2.xbw"),hit=source.find("tracks/usa2/usa2.hit");
     const auto header=read(source,world,0,72);const auto count=u32(header,0),source_names=u32(header,24);auto names=source_names;
     require(count==59 && names==74 && u32(header,20)==count*300+u32(header,12)*88,"unsupported Interstate world layout");

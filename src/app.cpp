@@ -92,6 +92,9 @@ struct ControlScript {
         if(changed) SDL_UpdateJoysticks();
     }
 };
+// Language choices offered for the European release, as the console's XC_LANGUAGE values.
+struct GameLanguage {const char* name;int code;};
+constexpr std::array game_languages{GameLanguage{"English",1},GameLanguage{"French",4},GameLanguage{"German",3},GameLanguage{"Spanish",5},GameLanguage{"Italian",6}};
 struct Preferences {
     std::array<char,4096> xbe{},disc{},music_folder{};
     std::vector<std::string> enabled_mods;
@@ -105,6 +108,7 @@ struct Preferences {
     bool skip_intro=false,fast_load=false,clean_hud=true;
     bool discord_presence=false;
     int draw_distance=1,camera_fov=100;
+    int language=1; // XC_LANGUAGE; used only by a European executable, read once at game start.
     KeyboardBindings bindings=default_keyboard_bindings();
     ControllerProfiles controller_bindings=default_controller_profiles();
     explicit Preferences(bool load=true,const std::filesystem::path& path="data/local/settings.cfg") {
@@ -148,6 +152,10 @@ struct Preferences {
             else if(key=="mod" && valid_mod_id(value) && enabled_mods.size()<128 &&
                     std::ranges::find(enabled_mods,value)==enabled_mods.end()) enabled_mods.push_back(value);
             else if(key=="camera_fov") number(camera_fov,50,150);
+            else if(key=="language") {
+                int candidate=0;number(candidate,1,6);
+                if(std::ranges::any_of(game_languages,[&](const GameLanguage& choice) {return choice.code==candidate;})) language=candidate;
+            }
             else if(key=="highest_lod" || key=="unlimited_distance") legacy_distance|=value=="1";
             else if(key=="draw_distance") {
                 int candidate=0;number(candidate,1,4);
@@ -181,7 +189,7 @@ struct Preferences {
         file<<"xbe="<<xbe.data()<<"\ndisc="<<disc.data()<<"\nvsync="<<vsync<<"\nfullscreen="<<fullscreen<<"\nkeyboard="<<keyboard
             <<"\nrefresh_rate="<<refresh_rate<<"\nvolume="<<volume<<"\nmuted="<<muted<<"\nmute_on_focus_loss="<<mute_on_focus_loss
             <<"\nresolution_scale="<<resolution_scale<<"\nshow_fps="<<show_fps<<"\nwidescreen="<<(aspect_ratio!=0)<<"\naspect_ratio="<<aspect_ratio
-            <<"\ncamera_fov="<<camera_fov
+            <<"\ncamera_fov="<<camera_fov<<"\nlanguage="<<language
             <<"\nantialiasing="<<antialiasing<<"\nanisotropy="<<anisotropy
             <<"\nambient_occlusion="<<ambient_occlusion<<"\nambient_occlusion_strength="<<ambient_occlusion_strength
             <<"\nhdr="<<hdr<<"\nhdr_paper_white="<<hdr_paper_white<<"\nhdr_peak="<<hdr_peak
@@ -468,6 +476,11 @@ struct App {
     std::future<std::string> game_files_setup;
     bool launch_after_setup=false;
     std::string game_files_status;
+    // The release of the configured executable, found when its path or contents change; null if unusable.
+    const target::Executable* configured_release=nullptr;
+    std::string configured_path;
+    bool configured_stale=true;
+    int session_language=1;
     std::filesystem::path storage_override;
     bool file_selection_iso=false;
     unsigned music_songs=0;
@@ -963,7 +976,7 @@ struct App {
         if(game_files_setup.valid() && game_files_setup.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
             try {
                 const auto note=game_files_setup.get();
-                copy_text(settings.xbe.data(),settings.xbe.size(),"data/local/default.xbe");settings_dirty=true;refresh_mods();
+                copy_text(settings.xbe.data(),settings.xbe.size(),"data/local/default.xbe");settings_dirty=true;configured_stale=true;refresh_mods();
                 game_files_status=(launch_after_setup?"Your game files are ready.":"Your game files are ready. Select Start game to play.")+note;
                 if(launch_after_setup) launch=true;
             } catch(const std::exception& error) {game_files_status="The selected disc image cannot be used. "+std::string(error.what());}
@@ -1196,6 +1209,16 @@ struct App {
         }
         return changed;
     }
+    const target::Executable* configured_executable() {
+        if(configured_stale || configured_path!=settings.xbe.data()) {
+            configured_stale=false;configured_path=settings.xbe.data();configured_release=nullptr;
+            std::error_code error;const auto path=utf8_path(configured_path);
+            if(!configured_path.empty() && std::filesystem::is_regular_file(path,error) && target::accepts_size(std::filesystem::file_size(path,error)) && !error) {
+                try {configured_release=Xbe(path).accepted();} catch(const std::exception&) {}
+            }
+        }
+        return configured_release;
+    }
     // First-run setup: the selected disc supplies its verified executable and the disabled Test Mod.
     void prepare_game_files() {
         if(game_files_setup.valid()) return;
@@ -1319,20 +1342,40 @@ struct App {
                         ImGui::SeparatorText("ORIGINAL GAME FILES");
                         setting_label("Game executable");ImGui::SetNextItemWidth(path_width);
                         changed|=ImGui::InputText("##Executable",settings.xbe.data(),settings.xbe.size());
-                        setting_help("The supported US Xbox game executable (default.xbe). Changes apply to the next game session.");
+                        setting_help("The supported USA or European Xbox game executable (default.xbe). Changes apply to the next game session.");
                         ImGui::SameLine();if(ImGui::Button("Browse##xbe",{browse_width,0})) changed|=browse(settings.xbe,false);
                         setting_help("Select the game executable. Changes save automatically.");
                         setting_label("Game disc image");ImGui::SetNextItemWidth(path_width);
                         changed|=ImGui::InputText("##Game disc",settings.disc.data(),settings.disc.size());
-                        setting_help("Your US Xbox XISO disc image. Changes apply to the next game session.");
+                        setting_help("Your USA or European Xbox XISO disc image. Changes apply to the next game session.");
                         ImGui::SameLine();ImGui::BeginDisabled(game_files_setup.valid());
                         if(ImGui::Button("Browse##disc",{browse_width,0}) && browse(settings.disc,true)) {changed=true;prepare_game_files();}
                         ImGui::EndDisabled();
                         setting_help("Select the Xbox game disc image. The game executable is extracted and verified from it automatically.");
-                        ImGui::Spacing();ImGui::TextWrapped("Use the US Xbox release of Burnout 2: Point of Impact as an XISO disc image. Selecting it prepares the game executable automatically.");
+                        ImGui::Spacing();ImGui::TextWrapped("Use the USA or European Xbox release of Burnout 2: Point of Impact as an XISO disc image. Selecting it prepares the game executable automatically.");
                         if(game_files_setup.valid()) ImGui::TextWrapped("Preparing game files...");
                         else if(!game_files_status.empty()) ImGui::TextWrapped("%s",game_files_status.c_str());
                         if(playing) ImGui::TextWrapped("Use Restart game to load different game files. The window stays open.");
+                        ImGui::Spacing();ImGui::SeparatorText("GAME LANGUAGE");
+                        {
+                        const auto* release=configured_executable();
+                        const bool european=release && release->region==4;
+                        setting_label("Language");
+                        ImGui::BeginDisabled(!european);
+                        if(ImGui::BeginCombo("##Game language",std::ranges::find(game_languages,settings.language,&GameLanguage::code)->name)) {
+                            for(const auto& choice:game_languages) {
+                                const bool active=choice.code==settings.language;
+                                if(ImGui::Selectable(choice.name,active)) {settings.language=choice.code;changed=true;}
+                                if(active) ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::EndCombo();
+                        }
+                        ImGui::EndDisabled();
+                        setting_help("The language of the game's text. Only the European release offers it; the game reads it when it starts.");
+                        if(!european) ImGui::TextWrapped("%s",release?"The USA release is English only. Choose the European release to select a language.":"Select your game disc first. Only the European release offers a choice of language.");
+                        else if(playing && settings.language!=session_language) ImGui::TextWrapped("Use Restart game to apply the new language.");
+                        else ImGui::TextWrapped("The language applies when the game starts.");
+                        }
                         ImGui::Spacing();ImGui::SeparatorText("IMPORT XBOX SAVE");
                         ImGui::TextWrapped("Choose Profile 1, Profile 2 or Profile 3 from your extracted Xbox save. The game imports it into a free profile slot.");
                         ImGui::BeginDisabled(save_selection || save_import.valid());
@@ -1725,7 +1768,7 @@ struct App {
             renderer->configure(selected.resolution_scale,selected.antialiasing,selected.anisotropy,
                 unsigned(selected.ambient_occlusion),selected.ambient_occlusion_strength/100.0f,selected.hdr_options());
             if(game) game->settings({selected.aspect_ratio!=0,selected.aspect_ratio==2,selected.motion_blur,
-                selected.skip_intro,selected.fast_load,selected.clean_hud,unsigned(selected.draw_distance),script_fov.value_or(unsigned(selected.camera_fov)),settings.loop_track});
+                selected.skip_intro,selected.fast_load,selected.clean_hud,unsigned(selected.draw_distance),script_fov.value_or(unsigned(selected.camera_fov)),settings.loop_track,unsigned(selected.resolution_scale)});
             renderer->clean_hud(selected.clean_hud);renderer->aspect_ratio(selected.aspect());
         };
         try {apply(settings);}
@@ -1763,7 +1806,10 @@ struct App {
         host.widescreen=active_widescreen;
         host.ultrawide=active_aspect_ratio==2;host.motion_blur=active_motion_blur;
         host.skip_intro=settings.skip_intro;host.fast_load=settings.fast_load;host.clean_hud=settings.clean_hud;host.draw_distance=unsigned(settings.draw_distance);
-        host.camera_fov=unsigned(settings.camera_fov);
+        host.camera_fov=unsigned(settings.camera_fov);host.resolution_scale=unsigned(active_scale);
+        // The original game reads the language once at start-up, and only for a European executable.
+        session_language=settings.language;host.language=image.game_region==4?unsigned(settings.language):1U;
+        performance.executable(image.sha256);
         if(settings.custom_music && music_songs) host.custom_music_root=music_cache();
         host.mods_root=mods_root;host.enabled_mods=settings.enabled_mods;
         host.loop_track=settings.loop_track;
@@ -1883,6 +1929,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     };
     if(app.settings.refresh_rate!=60) throw std::runtime_error("Default refresh rate differs from 60 Hz");
     if(app.settings.camera_fov!=100) throw std::runtime_error("Camera FOV must default to the original view");
+    if(app.settings.language!=1) throw std::runtime_error("Game language must default to English");
     if(app.settings.fast_load) throw std::runtime_error("Fast load must default to disabled");
     if(app.settings.hdr || app.settings.hdr_paper_white!=200 || app.settings.hdr_peak) throw std::runtime_error("Invalid default HDR settings");
     if(!app.settings.clean_hud) throw std::runtime_error("Clean HUD must preserve the enabled default");
@@ -1898,7 +1945,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     saved.custom_music=true;saved.loop_track=true;saved.mute_on_focus_loss=true;copy_text(saved.music_folder.data(),saved.music_folder.size(),"Music/Custom playlist");
     saved.antialiasing=6;saved.anisotropy=16;saved.ambient_occlusion=3;saved.ambient_occlusion_strength=47;
     saved.hdr=true;saved.hdr_paper_white=240;saved.hdr_peak=800;saved.discord_presence=true;
-    saved.skip_intro=true;saved.fast_load=true;saved.clean_hud=false;saved.draw_distance=4;saved.camera_fov=75;
+    saved.skip_intro=true;saved.fast_load=true;saved.clean_hud=false;saved.draw_distance=4;saved.camera_fov=75;saved.language=4;
     saved.enabled_mods={"paint","sound"};
     saved.controller_bindings[0][15]={ControllerSource::button,SDL_GAMEPAD_BUTTON_SOUTH};
     saved.controller_bindings[1][16]={ControllerSource::negative_axis,SDL_GAMEPAD_AXIS_RIGHTX};saved.controller_bindings[3][4]={};
@@ -1922,7 +1969,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     }
     if(restored.bindings!=saved.bindings || restored.controller_bindings!=saved.controller_bindings || restored.resolution_scale!=3 || restored.refresh_rate!=144 || !restored.show_fps || restored.aspect_ratio!=2 || restored.motion_blur ||
        !restored.custom_music || !restored.loop_track || !restored.mute_on_focus_loss || restored.music_folder!=saved.music_folder || restored.antialiasing!=6 || restored.anisotropy!=16 || restored.ambient_occlusion!=3 || restored.ambient_occlusion_strength!=47 ||
-       !restored.skip_intro || !restored.fast_load || restored.clean_hud || restored.draw_distance!=4 || restored.camera_fov!=75 || restored.enabled_mods!=saved.enabled_mods ||
+       !restored.skip_intro || !restored.fast_load || restored.clean_hud || restored.draw_distance!=4 || restored.camera_fov!=75 || restored.language!=4 || restored.enabled_mods!=saved.enabled_mods ||
        !restored.hdr || restored.hdr_paper_white!=240 || restored.hdr_peak!=800 || !restored.discord_presence)
         throw std::runtime_error("New settings did not survive save/load");
     restored.volume=37;
@@ -2398,7 +2445,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     const Preferences reset_settings(true,preferences),defaults(false);
     if(reset_settings.xbe!=saved.xbe || reset_settings.disc!=saved.disc || reset_settings.music_folder!=saved.music_folder ||
        reset_settings.bindings!=defaults.bindings || reset_settings.controller_bindings!=defaults.controller_bindings ||
-       reset_settings.refresh_rate!=defaults.refresh_rate || reset_settings.loop_track || !reset_settings.enabled_mods.empty() ||
+       reset_settings.refresh_rate!=defaults.refresh_rate || reset_settings.language!=defaults.language || reset_settings.loop_track || !reset_settings.enabled_mods.empty() ||
        app.active_camera_fov()!=defaults.camera_fov || !app.achievements.enabled())
         throw std::runtime_error("Restore defaults did not reset preferences and keep configured file locations");
     app.settings.volume=37;app.settings_dirty=true;app.launch=true;app.binding_action=15;

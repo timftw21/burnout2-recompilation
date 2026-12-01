@@ -30,6 +30,22 @@ void title_hud_widget(Cpu& cpu,Memory& memory) {
         break;
     }
 }
+float title_outline_x(const Cpu& cpu,float x) {
+    // The widescreen HUD correction narrows a node's width factor (0.75, ultrawide 4/7). The outlined-text routines
+    // derive their copy offsets from it: 1.2 guest pixels became 0.9. At one host pixel per guest pixel that can miss
+    // every host pixel centre beside a glyph edge, so a glyph loses its outline on one side at some positions; the
+    // original offset is no softer than the 4:3 game. Widen the offset to the original only as far as needed to resolve
+    // at this resolution scale: a floor of 1/s + 1/2 guest pixels (1.5 at 1x, 1.0 at 2x, 0.83 at 3x), never beyond the
+    // original offset. Offsets that already resolve, and text outside a corrected node, are untouched.
+    const auto draw=cpu.hud_layout?cpu.hud_layout->draw_scale:1.0f;
+    if(!(draw>0) || draw>=1 || !std::isfinite(x) || x==0) return x;
+    // Called inside the x87 operand sequence: SSE only, with the host's default rounding.
+    const auto mxcsr=_mm_getcsr();_mm_setcsr(0x1F80);
+    const auto magnitude=std::fabs(x),resolved=1/std::max(1.0f,cpu.hud_layout->pixel_scale)+0.5f;
+    const auto result=std::copysign(std::min(magnitude/draw,std::max(magnitude,resolved)),x);
+    _mm_setcsr(mxcsr);
+    return result;
+}
 bool title_hud_gauges(Memory& memory) {
     const auto ram=memory.primary();
     const auto manager=ram.load<std::uint32_t>(0x3D8570);
@@ -59,8 +75,10 @@ void title_timing(Cpu& cpu,Memory& memory) {
         const auto rate=memory.load<std::uint32_t>(0x352720)?50U:60U;
         // Physics, replay input, ghost samples and sound events all consume
         // original fixed steps. Only their scheduling follows the host clock.
-        // Scene/loading transitions start a fresh schedule, excluding load time.
-        const auto elapsed=changed?frequency:timing.remainder+(cycles-timing.last_cycles)*rate;
+        // Scene/loading transitions start a fresh schedule, excluding load time. It starts half a step into the
+        // first update: a presentation paced at the original rate then keeps every frame far from a step
+        // boundary, so timing jitter cannot produce 0- and 2-update frames.
+        const auto elapsed=changed?frequency+frequency/2:timing.remainder+(cycles-timing.last_cycles)*rate;
         timing.pending=elapsed/frequency;timing.remainder=elapsed%frequency;
         timing.last_cycles=cycles;timing.started=true;
         timing.scene=scene;timing.loading=loading;
@@ -77,7 +95,7 @@ void title_loading(Cpu& cpu,Memory& memory,bool update) {
         const auto cycles=read_timestamp(cpu);
         const auto rate=memory.load<std::uint32_t>(0x352720)?50U:60U;
         const auto elapsed=timing.loading_started?cycles-timing.loading_cycles:frequency/rate;
-        const auto accumulated=timing.loading_started?timing.loading_remainder+elapsed*rate:frequency;
+        const auto accumulated=timing.loading_started?timing.loading_remainder+elapsed*rate:frequency+frequency/2;
         if(!timing.loading_started) timing.loading_fade_error=0;
         timing.loading_steps=static_cast<std::uint32_t>(accumulated/frequency);
         timing.loading_remainder=accumulated%frequency;

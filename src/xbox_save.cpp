@@ -117,7 +117,7 @@ std::string import_xbox_save(const fs::path& executable,const fs::path& source,c
 
     if(!fs::is_regular_file(executable)) throw std::runtime_error("Select your Burnout 2 default.xbe in Game files first.");
     Xbe image(executable);
-    if(!image.supported()) throw std::runtime_error("Select the supported US Burnout 2 executable in Game files.");
+    if(!image.supported()) throw std::runtime_error("Select the supported USA or European Burnout 2 executable in Game files.");
     const auto root=xbox_storage_root(storage_override);
     const auto title=xbox_storage_child(xbox_storage_child(root,"UDATA"),std::format("{:08X}",image.title_id));
     const auto keys=xbox_save_keys(image,root);

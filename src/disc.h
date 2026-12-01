@@ -1,5 +1,6 @@
 #pragma once
 #include "file.h"
+#include "target.h"
 #include <optional>
 
 namespace b2 {
@@ -20,6 +21,8 @@ public:
     void read(const DiscEntry& entry, std::uint64_t offset, std::span<std::byte> output);
     void read(std::uint64_t offset, std::span<std::byte> output) { file_.read(offset, output); }
     std::string sha256(const DiscEntry& entry);
+    // The accepted executable this disc's default.xbe matches (any listed release), or null.
+    const target::Executable* executable();
     std::uint64_t size() const { return file_.size(); }
     void extract(std::string_view path, const std::filesystem::path& output);
 private:

@@ -8,6 +8,18 @@
 
 namespace b2 {
 namespace {
+// Draw-time histories (ghost, traffic, props, shadows, car preview) are sampled only when drawn, and catch-up
+// updates skip their draw. Pair samples up to this many simulation steps apart, instead of drawing the newest
+// pose alone, which would jump ahead on every frame that ran two updates.
+constexpr std::uint64_t history_span_limit=4;
+float history_fraction(std::uint32_t span,std::uint64_t remainder) {
+    // Display time lies at (span-1)+remainder steps after the older sample.
+    return float((double(span-1)+double(remainder)/733333333.0)/span);
+}
+// A presentation near the original 60/50 Hz cadence draws each original frame once. Its measured frame time
+// jitters around one frame, so menu/HUD interpolation and the boost-blur decay treat anything within these
+// bounds as exactly the original cadence instead of switching per frame.
+constexpr double original_cadence=0.95,cadence_tolerance=0.02;
 using Matrix=std::array<float,16>;
 using Quaternion=std::array<float,4>;
 
@@ -203,7 +215,7 @@ bool Presentation::matrix(Cpu& cpu,Memory& memory,std::uint32_t address,std::uin
         // A copied shadow can still reference an old owner after a prop slot
         // is reused. Keep both identities until that snapshot stops drawing.
         if(candidate.address==address && candidate.identity==identity) {found=&candidate;break;}
-        if(!candidate.applied && (!candidate.address || candidate.step+2<timing.step) && available==poses_.size()) available=static_cast<unsigned>(index);
+        if(!candidate.applied && (!candidate.address || candidate.step+history_span_limit+1<timing.step) && available==poses_.size()) available=static_cast<unsigned>(index);
         if(!candidate.address) break;
     }
     if(!found && available<poses_.size()) {index=available;found=&poses_[index];}
@@ -213,15 +225,16 @@ bool Presentation::matrix(Cpu& cpu,Memory& memory,std::uint32_t address,std::uin
         Matrix current;
         if(source) current=*source;
         else std::memcpy(current.data(),memory.access(address,64),64);
-        if(pose.address!=address || pose.identity!=identity || pose.step+1<timing.step) {
+        if(pose.address!=address || pose.identity!=identity || pose.step+history_span_limit<timing.step) {
             pose={};pose.address=address;pose.identity=identity;pose.current=current;pose.step=timing.step;
         } else if(pose.step!=timing.step) {
+            pose.span=static_cast<std::uint32_t>(timing.step-pose.step);
             pose.previous=pose.current;pose.current=current;pose.step=timing.step;pose.paired=true;
         }
     }
     if(!timing.render || !pose.paired) return false;
     Matrix blended;
-    if(!interpolate(pose.previous,pose.current,float(double(timing.remainder)/733333333.0),blended)) return false;
+    if(!interpolate(pose.previous,pose.current,history_fraction(pose.span,timing.remainder),blended)) return false;
     if(output) {*output=blended;return true;}
     // Ghost playback rebuilds its draw record for each view. Reapply the same
     // pose even if this address has already been drawn, without sampling twice.
@@ -404,18 +417,19 @@ void Presentation::preview(Cpu& cpu,Memory& memory,std::uint32_t address) {
     const auto asset=memory.load<std::uint32_t>(address+0x10);
     const auto model=asset?memory.load<std::uint32_t>(asset+0x8C):0;
     auto found=std::ranges::find(previews_,address,&Preview::address);
-    if(found==previews_.end()) found=std::ranges::find_if(previews_,[&](const auto& value){return !value.address || value.step+2<step;});
+    if(found==previews_.end()) found=std::ranges::find_if(previews_,[&](const auto& value){return !value.address || value.step+history_span_limit+1<step;});
     if(found==previews_.end()) throw NativeBoundary(0x2E280,"presentation preview capacity exceeded");
     auto& preview=*found;
     if(preview.applied) return;
     std::array<float,6> current;std::memcpy(current.data(),memory.access(address,24),24);
-    if(preview.address!=address || preview.model!=model || preview.step+1<step) {
+    if(preview.address!=address || preview.model!=model || preview.step+history_span_limit<step) {
         preview={};preview.address=address;preview.model=static_cast<std::uint32_t>(model);preview.current=current;preview.step=step;
     } else if(preview.step!=step) {
+        preview.span=static_cast<std::uint32_t>(step-preview.step);
         preview.previous=preview.current;preview.current=current;preview.step=step;preview.paired=true;
     }
     if(!preview.paired) return;
-    const float fraction=float(double(cpu.game_timing->remainder)/733333333.0);
+    const float fraction=history_fraction(preview.span,cpu.game_timing->remainder);
     for(unsigned i:{0U,1U,2U,3U,5U}) {
         auto delta=preview.current[i]-preview.previous[i];
         if(i<2) delta=std::remainder(delta,360.f);
@@ -473,7 +487,7 @@ void Presentation::ui(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t p
     } else if(item.step!=timing.step) {
         item.previous=item.current;item.current=current;item.step=timing.step;item.paired=true;
     }
-    if(!item.paired || timing.render_frames>=1 || !std::memcmp(item.previous.data(),current.data(),sizeof(current))) return;
+    if(!item.paired || timing.render_frames>=original_cadence || !std::memcmp(item.previous.data(),current.data(),sizeof(current))) return;
     // 2F050 wraps the looping character row by its full length. Its last END
     // duplicate stays drawable even offscreen; interpolating that coordinate
     // jump sweeps it across the row (or hides it for one update). Put the old
@@ -537,7 +551,7 @@ std::uint32_t Presentation::blur_alpha(double frames,std::uint64_t step,std::uin
     // strength after drawing. Extra displays must not shorten that clear.
     if(!alpha) blur.clear_step=step;
     if(blur.clear_step==step) alpha=0;
-    if(!alpha || alpha==255 || frames==1) {blur.error=0;return alpha;}
+    if(!alpha || alpha==255 || std::abs(frames-1)<cadence_tolerance) {blur.error=0;return alpha;}
     // A97C0 blends the previous displayed image. Preserve its original decay
     // per second: several short displays must retain the same total history
     // as one original 50/60 Hz frame. Zero/full strength remain exact.
