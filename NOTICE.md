@@ -3,8 +3,9 @@
 Copyright (C) 2026 b2_recomp contributors
 
 This program is free software: you can redistribute it and/or modify it under
-the terms of version 3 of the GNU General Public License as published by the
-Free Software Foundation. It is distributed WITHOUT ANY WARRANTY; without even
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed WITHOUT ANY WARRANTY; without even
 the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 See [LICENSE](LICENSE) for the full license text. Releases up to and including
 1.16.0 were published under the MIT License.

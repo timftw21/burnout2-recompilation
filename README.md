@@ -316,7 +316,7 @@ provide the visual reference.
   [MPFR](https://www.mpfr.org/): floating-point support for Apple Silicon.
 - [XeGTAO](https://github.com/GameTechDev/XeGTAO): reference for ambient occlusion.
 
-The project is licensed under [GPL-3.0](LICENSE); see [notices](NOTICE.md).
+The project is licensed under [GPL-3.0 or later](LICENSE); see [notices](NOTICE.md).
 Releases up to 1.16.0 were MIT-licensed.
 
 See [third-party notices](THIRD_PARTY_NOTICES.txt) for dependency licenses and
