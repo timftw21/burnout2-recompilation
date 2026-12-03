@@ -1,9 +1,21 @@
 # Notices
 
-The MIT license covers only project material for which the b2_recomp
-contributors hold the necessary rights. It does not grant rights to any Xbox
-SDK component, game executable, game asset, captured game output, trademark,
-or other third-party material.
+Copyright (C) 2026 b2_recomp contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of version 3 of the GNU General Public License as published by the
+Free Software Foundation. It is distributed WITHOUT ANY WARRANTY; without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See [LICENSE](LICENSE) for the full license text. Releases up to and including
+1.16.0 were published under the MIT License.
+
+The corresponding source of each release is available at its matching v* tag in
+https://github.com/timftw21/burnout2-recompilation.
+
+The license covers only project material for which the b2_recomp contributors
+hold the necessary rights. It does not grant rights to any Xbox SDK component,
+game executable, game asset, captured game output, trademark, or other
+third-party material.
 
 *Burnout 2: Point of Impact* and related names and marks belong to their
 respective owners. Xbox and related names and marks belong to Microsoft. This
