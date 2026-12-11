@@ -1,0 +1,22 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Burnout 2: Point of Impact",
+  "wikidata": "Q1923111",
+  "system": "Xbox",
+  "type": "recomp",
+  "original": [
+    { "region": "USA" },
+    { "region": "Europe" }
+  ],
+  "project": "Burnout 2 Recompilation",
+  "status": "released",
+  "targets": ["Windows", "Linux", "macOS", "Steam Deck"],
+  "approach": "Ahead-of-time static recompilation of the Xbox x86 executable to C++, with native Xbox API bindings, Direct3D 11 (DXVK Native on Linux, DXMT on macOS) and SDL3",
+  "maintainers": [{ "name": "timftw21", "link": "https://github.com/timftw21" }],
+  "help": [
+    "Linux and Steam Deck gameplay, sound and performance testing",
+    "macOS testing on Intel and Apple Silicon",
+    "Testing all modes, tracks and saved-game progression"
+  ],
+  "notes": "Requires your own USA or European Xbox XISO; game files are not included. Windows is the primary platform; Linux, Steam Deck and macOS builds are experimental."
+}
