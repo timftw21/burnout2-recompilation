@@ -3,7 +3,9 @@
 use strict;
 use warnings;
 use Encode qw(encode_utf8);
-@ARGV == 3 or die "Usage: $0 INPUT OUTPUT IDENTIFIER\n";
+# libdisplay-info omits the input when the host has no hwdata database.
+unshift @ARGV, '/dev/null' if @ARGV == 2;
+@ARGV == 3 or die "Usage: $0 [INPUT] OUTPUT IDENTIFIER\n";
 my ($input, $output, $identifier) = @ARGV;
 open my $in, '<:encoding(UTF-8)', $input or die "$input: $!";
 my %names;

@@ -27,7 +27,7 @@ TextureDictionary::TextureDictionary(const std::filesystem::path& path) : file_(
     if (file_.size() < 28 || file_.size() > 256 * 1024 * 1024)
         throw std::runtime_error("Dictionary size outside 28 bytes..256 MiB");
     const auto prefix = file_.read(0,16);
-    const bool wrapped = u32(prefix,0) != 0x16 && u32(prefix,4) == 0x16;
+    const bool wrapped = u32(prefix,4) == 0x16 && u32(prefix,8) == file_.size()-16;
     const auto root = chunk(file_,wrapped?4:0,file_.size(),0x16);
     if (root.end != file_.size()) throw std::runtime_error("Trailing data after texture dictionary");
     const auto structure = chunk(file_,root.data,root.end,1);

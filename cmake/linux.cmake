@@ -9,23 +9,16 @@ foreach(option IN ITEMS SDL_STATIC SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_I
 endforeach()
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_VULKAN ON CACHE BOOL "" FORCE)
-FetchContent_Declare(sdl3
-    URL https://github.com/libsdl-org/SDL/archive/829a65d769d935c4852f8159e964312c0957260a.tar.gz
-    URL_HASH SHA256=48E15CF1A6928453D77AFA955D1FDFBBCA9169E2BC3D76D111ACB9B8BB076D66
-    DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 FetchContent_MakeAvailable(sdl3)
-pkg_check_modules(B2_VKD3D REQUIRED IMPORTED_TARGET b2-vkd3d-shader>=2.1)
+pkg_check_modules(B2_VKD3D REQUIRED IMPORTED_TARGET b2-vkd3d-shader>=2.2)
 set(b2_shader_compiler_inputs ${B2_VKD3D_LINK_LIBRARIES}
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkd3d-copy-propagation.patch")
-FetchContent_Declare(dxvk_native
-    URL https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-native-3.1.1-steamrt-sniper.tar.gz
-    URL_HASH SHA256=506FA1EA5BB6CE9A89E11436F7AB5191BC0196E8A577E0CF0B16A45BBC9991B7
-    DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
-FetchContent_MakeAvailable(dxvk_native)
-# Retain the released SDK headers; build the libraries with the resize fix.
 include("${CMAKE_CURRENT_LIST_DIR}/dxvk-native.cmake")
 add_library(b2-platform INTERFACE)
-target_include_directories(b2-platform SYSTEM INTERFACE "${dxvk_native_SOURCE_DIR}/include/dxvk")
+target_include_directories(b2-platform SYSTEM INTERFACE
+    "${b2_dxvk_source_SOURCE_DIR}/include/native"
+    "${b2_dxvk_source_SOURCE_DIR}/include/native/windows"
+    "${b2_dxvk_source_SOURCE_DIR}/include/native/directx")
 target_compile_definitions(b2-platform INTERFACE DXVK_WSI_SDL3)
 target_compile_options(b2-platform INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-fms-extensions;-Wno-ignored-attributes>")
 target_link_libraries(b2-platform INTERFACE OpenSSL::Crypto Threads::Threads ${CMAKE_DL_LIBS})

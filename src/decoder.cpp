@@ -853,7 +853,7 @@ Function recover(Xbe& image, std::uint32_t address, std::uint32_t instruction_bu
             };
             const auto kind=value.decoded.meta.category;
             if(kind==ZYDIS_CATEGORY_UNCOND_BR || kind==ZYDIS_CATEGORY_COND_BR) {
-                if(value.target()) edge(*value.target());
+                if(const auto destination=value.target()) edge(*destination);
                 else for(auto target:value.jump_targets) edge(target);
             }
             if(kind!=ZYDIS_CATEGORY_UNCOND_BR && kind!=ZYDIS_CATEGORY_RET && kind!=ZYDIS_CATEGORY_INTERRUPT &&

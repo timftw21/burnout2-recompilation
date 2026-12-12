@@ -1,19 +1,20 @@
---- a/src/d3d11/d3d11_swapchain.cpp
-+++ b/src/d3d11/d3d11_swapchain.cpp
-@@ -179,7 +179,7 @@
-       m_presenter->setSurfaceFormat(GetSurfaceFormat(pDesc->Format));
- 
-     if (m_desc.Width != pDesc->Width || m_desc.Height != pDesc->Height)
--      m_presenter->setSurfaceExtent({ m_desc.Width, m_desc.Height });
-+      m_presenter->setSurfaceExtent({ pDesc->Width, pDesc->Height });
- 
-     m_desc = *pDesc;
-     CreateBackBuffers();
+--- a/meson.build
++++ b/meson.build
+@@ -51,3 +51,2 @@
+-dep_displayinfo = dependency('libdisplay-info',
+-  fallback:         ['libdisplay-info', 'di_dep'],
+-  default_options:  ['default_library=static', 'pnp-ids=auto', 'tools=disabled'])
++dep_displayinfo = subproject('libdisplay-info',
++  default_options: ['default_library=static']).get_variable('di_dep')
 --- a/subprojects/libdisplay-info/meson.build
 +++ b/subprojects/libdisplay-info/meson.build
-@@ -14,10 +14,10 @@
- 
- pnp_ids = files('pnp.ids')
+@@ -23 +23 @@
+-else
++elif import('fs').is_file('/usr/share/hwdata/pnp.ids')
+@@ -25,9 +25,11 @@
++else
++	pnp_ids = []
+ endif
  
 -gen_search_table = find_program('tool/gen-search-table.py')
 +gen_search_table = find_program('perl')
@@ -24,3 +25,6 @@
  	output: 'pnp-id-table.c',
  )
  
+@@ -105,2 +106,0 @@
+-subdir('di-edid-decode')
+-subdir('test')

@@ -109,6 +109,7 @@ private:
         std::unique_ptr<Packets> packets;
     };
     Voice& voice(std::uint32_t);
+    Voice& packet_voice(std::uint32_t);
     void publish_status(const Voice&);
     void publish_statuses();
     void publish_position(const Voice&);

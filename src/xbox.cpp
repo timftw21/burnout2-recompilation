@@ -97,6 +97,9 @@ struct Xbox::State {
         std::chrono::steady_clock::time_point due=std::chrono::steady_clock::time_point::max();
     };
     struct Allocation { std::uint32_t size,protect,caller; std::vector<std::uint32_t> pages; };
+    static constexpr DWORD read_data=GENERIC_READ|GENERIC_ALL|FILE_READ_DATA;
+    static constexpr DWORD write_data=GENERIC_WRITE|GENERIC_ALL|FILE_WRITE_DATA;
+    static constexpr DWORD write_or_append=write_data|FILE_APPEND_DATA;
     struct OpenFile {
         DiscEntry entry{};
         std::string path,link,pattern;
@@ -206,7 +209,6 @@ struct Xbox::State {
     std::array<std::uint32_t,4> watched_addresses{};
     std::vector<std::unique_ptr<Thread>> threads;
     Thread* current=nullptr;
-    Thread* isolated_owner=nullptr;
     void* scheduler=nullptr;
     bool converted=false,stopping=false,entry_returned=false,thread_cleanup_pending=false;
     std::string boundary;
@@ -415,13 +417,6 @@ struct Xbox::State {
         for(auto& request:pending_io) if(request.active) {
             CancelIoEx(request.native,&request.overlap);
             DWORD transferred=0;GetOverlappedResult(request.native,&request.overlap,&transferred,TRUE);
-        }
-        if(isolated_owner && scheduler) {
-            stopping=true;
-            for(auto& thread:threads) if(thread.get()!=isolated_owner && thread->state!=ThreadState::ended) {
-                current=thread.get();SwitchToFiber(thread->fiber);
-            }
-            current=isolated_owner;
         }
         for(unsigned i=0;i<watched_addresses.size();++i) if(watched_addresses[i]) diagnostic_watch(i,nullptr);
         for(auto& thread : threads) if(thread->fiber) DeleteFiber(thread->fiber);
@@ -640,49 +635,14 @@ struct Xbox::State {
     }
     void yield(ThreadState state=ThreadState::ready,std::uint32_t object=0,
                std::chrono::steady_clock::time_point due=std::chrono::steady_clock::time_point::max()) {
-        if(!scheduler && current!=isolated_owner) throw NativeBoundary(current?current->cpu.eip:0,"offline native call requires an initialized scheduler to wait");
+        if(!scheduler) throw NativeBoundary(current?current->cpu.eip:0,"offline native call requires an initialized scheduler to wait");
         if(memory.load<std::uint8_t>(current->tib+0x24)>1) throw NativeBoundary(current->cpu.eip,"a DPC attempted a blocking wait");
         current->state=state; current->wait_object=object; current->due=due;
         if(object) current->wait_kind=WaitKind::critical;
-        if(current==isolated_owner) pump_isolated(true);
-        else {PerfScope idle(host.performance,PerfPhase::scheduler);SwitchToFiber(scheduler);}
+        {PerfScope idle(host.performance,PerfPhase::scheduler);SwitchToFiber(scheduler);}
         if(stopping) throw ThreadExit{0xC0000120};
         current->state=ThreadState::running;
         current->wait_kind=WaitKind::none;
-    }
-    void pump_isolated(bool waiting=false) {
-        if(!isolated_owner || current!=isolated_owner)
-            throw std::runtime_error("Isolated services require their owning diagnostic CPU");
-        if(!scheduler) {
-            if(IsThreadAFiber()) scheduler=GetCurrentFiber();
-            else {scheduler=ConvertThreadToFiberEx(nullptr,FIBER_FLAG_FLOAT_SWITCH);converted=scheduler!=nullptr;}
-            if(!scheduler) throw std::runtime_error("Cannot enter isolated native scheduler");
-        }
-        HostFloatingScope floating(isolated_owner->cpu.floating);
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-        unsigned slices=0;
-        for(;;) {
-            dispatch_io();dispatch_timers();dispatch_dpcs(*isolated_owner);
-            const auto now=std::chrono::steady_clock::now();
-            if(waiting && (isolated_owner->due<=now || waiting_ready(*isolated_owner))) break;
-            Thread* selected=nullptr;
-            for(std::size_t offset=0;offset<threads.size();++offset) {
-                const auto index=(next_runnable+offset)%threads.size();auto& candidate=*threads[index];
-                if(&candidate==isolated_owner || candidate.suspended || candidate.state==ThreadState::ended) continue;
-                if(candidate.state==ThreadState::waiting) {
-                    if(candidate.due>now && !waiting_ready(candidate)) continue;
-                    candidate.state=ThreadState::ready;
-                }
-                selected=&candidate;next_runnable=(index+1)%threads.size();break;
-            }
-            if(now>=deadline) throw NativeBoundary(isolated_owner->cpu.eip,"isolated native service wait exceeded two seconds");
-            if(!selected) {if(!waiting) break;Sleep(1);continue;}
-            current=selected;clock_data();quantum_due=now+std::chrono::milliseconds(1);
-            SwitchToFiber(selected->fiber);current=isolated_owner;
-            if(!boundary.empty()) throw std::runtime_error(boundary);
-            collect_threads();
-            if(!waiting && ++slices>=threads.size()) break;
-        }
     }
     void dispatcher(std::uint32_t address,unsigned type,unsigned size,std::uint32_t signal) {
         memory.access(address,size);
@@ -2673,16 +2633,19 @@ struct Xbox::State {
             if(disposition!=1 || (access&(GENERIC_WRITE|GENERIC_ALL|DELETE|FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES|WRITE_DAC)) || (options&0x1000))
                 return access_denied;
         }
-        if(disposition>5 || share>7) return invalid_parameter;
+        if(disposition>5 || share>7 || ((options&1) && ((options&0x40) || disposition<1 || disposition>3))) return invalid_parameter;
+        if(disposition>=4 && !(access&write_data)) return access_denied;
         auto attributes=GetFileAttributesW(path->c_str());
         const bool existed=attributes!=INVALID_FILE_ATTRIBUTES;
+        if(existed && disposition==0 && !(access&(GENERIC_ALL|DELETE))) return access_denied;
+        if(existed && disposition==2) return 0xC0000035;
         if((options&1) && !existed && (disposition==2 || disposition==3)) {
             if(!CreateDirectoryW(path->c_str(),nullptr)) return file_error(GetLastError());
             attributes=GetFileAttributesW(path->c_str());
-        } else if((options&1) && existed && disposition==2) return 0xC0000035;
+        }
         const bool directory=attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
         if((options&1) && !directory) return existed?0xC0000103:0xC000003A;
-        if((options&0x40) && directory) return 0xC00000BA;
+        if(directory && ((options&0x40) || disposition==0 || disposition>=4)) return 0xC00000BA;
         constexpr DWORD creation[]={CREATE_ALWAYS,OPEN_EXISTING,CREATE_NEW,OPEN_ALWAYS,TRUNCATE_EXISTING,CREATE_ALWAYS};
         const auto mode=directory?OPEN_EXISTING:creation[disposition];
         const auto flags=FILE_FLAG_BACKUP_SEMANTICS|((options&0x1000)?FILE_FLAG_DELETE_ON_CLOSE:0U)|
@@ -2696,7 +2659,7 @@ struct Xbox::State {
         if(!base) return no_memory;
         const auto address=base|0x80000000U,handle=next_handle;next_handle+=4;
         memory.store<std::uint16_t>(address,5);
-        memory.store<std::uint8_t>(address+2,static_cast<std::uint8_t>(((access&(0x80000000U|1U))?2:0)|((access&(0x40000000U|6U))?4:0)|((share&7)<<4)));
+        memory.store<std::uint8_t>(address+2,static_cast<std::uint8_t>(((access&read_data)?2:0)|((access&write_or_append)?4:0)|((share&7)<<4)));
         dispatcher(address+0x28,1,16,1);dispatcher(address+0x38,0,16,1);
         const Object object{Object::Kind::file,address,nullptr,file};handles.emplace(handle,object);objects.emplace(address,object);
         memory.store<std::uint32_t>(argument(cpu,0),handle);
@@ -2798,7 +2761,6 @@ struct Xbox::State {
         if(offset>INT64_MAX) return fail(invalid_parameter);
         if(file.entry.directory() && !file.device) return fail(0xC00000BA);
         if(write && (file.disc_file || file.native==INVALID_HANDLE_VALUE)) return fail(write_protected);
-        if(!write && !(file.access&(0x80000000U|1U))) return fail(access_denied);
         const auto sector=file.native!=INVALID_HANDLE_VALUE && !file.disc_file?512U:2048U;
         // Original sample.xsb/b2distfx.bin callers use ordinary heap buffers.
         // Enforce sector transfers without imposing Windows DMA alignment on
@@ -2846,11 +2808,11 @@ struct Xbox::State {
         trace_io(cpu,request->ordinal,0x103,0,file.path,file.options,length,offset,output);
         return 0x103;
     }
-    void dispatch_io() {
+    void dispatch_io(std::uint32_t wait_for_file=0) {
         if(!pending_io_count) return;
         for(auto& request:pending_io) if(request.active) {
             DWORD transferred=0;
-            const auto completed=GetOverlappedResult(request.native,&request.overlap,&transferred,FALSE);
+            const auto completed=GetOverlappedResult(request.native,&request.overlap,&transferred,request.file_object==wait_for_file);
             const auto error=completed?ERROR_SUCCESS:GetLastError();
             if(error==ERROR_IO_INCOMPLETE) continue;
             const auto result=completed?success:file_error(error);
@@ -2875,12 +2837,10 @@ struct Xbox::State {
             if(!CancelIoEx(request.native,&request.overlap)) {
                 const auto error=GetLastError();if(error!=ERROR_NOT_FOUND) return error;
             }
-            // Xbox CancelIo waits for its cancelled disc requests. Keep their
-            // buffers alive until Windows completes, then publish real status
-            // and signal the same guest events as ordinary I/O completion.
-            DWORD transferred=0;GetOverlappedResult(request.native,&request.overlap,&transferred,TRUE);
         }
-        dispatch_io();return ERROR_SUCCESS;
+        // CancelIo waits only for this file. Collect the result once, including
+        // requests that completed before cancellation (aio_return consumes it).
+        dispatch_io(file->second.address);return ERROR_SUCCESS;
     }
     std::uint32_t open_file(Cpu& cpu,unsigned options_index,unsigned share_index,std::uint32_t disposition,std::uint32_t& information) {
         const auto name=object_name(argument(cpu,2));
@@ -2899,13 +2859,13 @@ struct Xbox::State {
         if(disposition>5 || share>7) return invalid_parameter;
         if(disposition==2) return 0xC0000035; // FILE_CREATE on an existing path.
         if(disposition!=1 && disposition!=3) return write_protected;
-        if(access&(0x40000000U|0x00010000U|0x00000116U)) return access_denied;
+        if(access&(GENERIC_ALL|GENERIC_WRITE|DELETE|0x116U)) return access_denied;
         if((options&1) && !entry->directory()) return 0xC0000103;
         if((options&0x40) && entry->directory()) return 0xC00000BA;
         if(options&0x1000) return write_protected; // Delete on close.
         for(const auto& [handle,existing]:handles) if(existing.kind==Object::Kind::file && folded(existing.file->path)==folded(*name)) {
-            if((access&(0x80000000U|1U)) && !(existing.file->share&1)) return 0xC0000043;
-            if((existing.file->access&(0x80000000U|1U)) && !(share&1)) return 0xC0000043;
+            if((access&read_data) && !(existing.file->share&1)) return 0xC0000043;
+            if((existing.file->access&read_data) && !(share&1)) return 0xC0000043;
         }
         const auto base=allocate(72,page,true,PAGE_READWRITE);
         if(!base) return no_memory;
@@ -2925,7 +2885,7 @@ struct Xbox::State {
         }
         file->access=access;file->share=share;file->options=options;file->device=relative->empty();
         memory.store<std::uint16_t>(address,5);
-        memory.store<std::uint8_t>(address+2,static_cast<std::uint8_t>(((access&(0x80000000U|1U))?2:0)|((share&7)<<4)));
+        memory.store<std::uint8_t>(address+2,static_cast<std::uint8_t>(((access&read_data)?2:0)|((share&7)<<4)));
         // Xbox FILE_OBJECT uses four-byte packing: byte offset at +0x14,
         // lock event at +0x28 and completion event at +0x38.
         dispatcher(address+0x28,1,16,1);dispatcher(address+0x38,0,16,1);
@@ -2935,9 +2895,9 @@ struct Xbox::State {
         information=1;
         return success;
     }
-    void file_times(std::uint32_t output,const FILETIME& creation,const FILETIME& access,const FILETIME& write) {
-        const FILETIME times[]={creation,access,write,write};
-        for(unsigned i=0;i<4;++i) memory.store<std::uint64_t>(output+i*8,(std::uint64_t(times[i].dwHighDateTime)<<32)|times[i].dwLowDateTime);
+    void file_times(std::uint32_t output,const FileMetadata& info) {
+        memory.store<std::uint64_t>(output,info.created);memory.store<std::uint64_t>(output+8,info.accessed);
+        memory.store<std::uint64_t>(output+16,info.written);memory.store<std::uint64_t>(output+24,info.changed);
     }
     std::uint64_t file_size(const OpenFile& file) const {
         if(file.native!=INVALID_HANDLE_VALUE && !file.entry.directory()) {
@@ -2955,25 +2915,24 @@ struct Xbox::State {
         }
         if(length<required) return buffer_too_small;
         auto data=static_cast<std::byte*>(memory.access(output,required));std::memset(data,0,required);
-        const auto size=file_size(file);
         const bool native_disk=!file.disc_file && file.native!=INVALID_HANDLE_VALUE;
-        const auto unit=native_disk?16384ULL:2048ULL,allocated=(size+unit-1)&~(unit-1);
         DWORD attributes=file.entry.directory()?0x11U:0x21U;
+        std::uint64_t size=0;
         if(native_disk && (type==4 || type==34)) {
-            BY_HANDLE_FILE_INFORMATION native{};
-            if(!GetFileInformationByHandle(file.native,&native)) return file_error(GetLastError());
-            file_times(output,native.ftCreationTime,native.ftLastAccessTime,native.ftLastWriteTime);
-            attributes=native.dwFileAttributes;
-        }
+            FileMetadata native{};
+            if(!file_metadata(file.host_path,native,file.native)) return file_error(GetLastError());
+            file_times(output,native);attributes=native.attributes;size=native.size;
+        } else if(type==5 || type==19 || type==20 || type==34) size=file_size(file);
+        const auto unit=native_disk?16384ULL:2048ULL,allocated=(size+unit-1)&~(unit-1);
         switch(type) {
         case 4:memory.store<std::uint32_t>(output+32,attributes);break;
         case 5:memory.store<std::uint64_t>(output,allocated);memory.store<std::uint64_t>(output+8,size);
             memory.store<std::uint32_t>(output+16,1);memory.store<std::uint8_t>(output+21,file.entry.directory());break;
         case 6:
             if(native_disk) {
-                BY_HANDLE_FILE_INFORMATION native{};
-                if(!GetFileInformationByHandle(file.native,&native)) return file_error(GetLastError());
-                memory.store<std::uint64_t>(output,(static_cast<std::uint64_t>(native.nFileIndexHigh)<<32)|native.nFileIndexLow);
+                std::uint64_t id;
+                if(!file_id(file.native,id)) return file_error(GetLastError());
+                memory.store<std::uint64_t>(output,id);
             } else memory.store<std::uint64_t>(output,file.entry.sector);
             break;
         case 8:memory.store<std::uint32_t>(output,file.access);break;
@@ -3089,7 +3048,10 @@ struct Xbox::State {
                 if constexpr(Ordinal==236) if(file.disc_file) {
                     io_complete(cpu,write_protected,0);finish(cpu,cleanup,write_protected);return;
                 }
-                const bool append=Ordinal==236 && (file.access&FILE_APPEND_DATA) && !(file.access&(GENERIC_ALL|GENERIC_WRITE|FILE_WRITE_DATA));
+                if(!(file.access&(Ordinal==219?read_data:write_or_append))) {
+                    io_complete(cpu,access_denied);finish(cpu,cleanup,access_denied);return;
+                }
+                const bool append=Ordinal==236 && !(file.access&write_data);
                 if constexpr(Ordinal==236) {
                     if(append) offset=0;
                     else if(offset==UINT64_MAX) offset=file_size(file);
@@ -3129,7 +3091,6 @@ struct Xbox::State {
                     }
                 } else if constexpr(Ordinal==236) result=write_protected;
                 else if(offset>INT64_MAX) result=invalid_parameter;
-                else if(!(file.access&(0x80000000U|1U))) result=access_denied;
                 else if(file.entry.directory() && !file.device) result=0xC00000BA;
                 else if(length) {
                     const auto size=file_size(file);
@@ -3177,25 +3138,25 @@ struct Xbox::State {
                         const auto name_length=static_cast<unsigned>(entry.name.size()),required=align_up(header+name_length,8);
                         if(required>length-written) {if(!any) result=0x80000005;break;}
                         const auto destination=output+written;
-                        WIN32_FILE_ATTRIBUTE_DATA native{};
+                        FileMetadata native{};
                         const bool native_disk=file.native!=INVALID_HANDLE_VALUE;
                         if(type==1 && native_disk) {
                             const auto path=file.host_path/utf8_path(entry.name);
-                            if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&native)) {
+                            if(!file_metadata(path,native)) {
                                 const auto error=GetLastError();
                                 if(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND) {++file.listing_position;continue;}
                                 result=file_error(error);break;
                             }
-                            if(native.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT || native.nFileSizeHigh)
+                            if(native.attributes&FILE_ATTRIBUTE_REPARSE_POINT || native.size>UINT32_MAX)
                                 throw NativeBoundary(cpu.eip,"native directory entry is a link or exceeds the Xbox file size limit");
                         }
                         std::memset(memory.access(destination,required),0,required);
                         memory.store<std::uint32_t>(destination+4,static_cast<std::uint32_t>(file.listing_position));
                         if(type==1) {
-                            const DWORD attributes=native_disk?native.dwFileAttributes:(entry.directory()?0x11U:0x21U);
-                            const std::uint64_t size=(attributes&FILE_ATTRIBUTE_DIRECTORY)?0:native_disk?native.nFileSizeLow:entry.size;
+                            const DWORD attributes=native_disk?native.attributes:(entry.directory()?0x11U:0x21U);
+                            const std::uint64_t size=(attributes&FILE_ATTRIBUTE_DIRECTORY)?0:native_disk?native.size:entry.size;
                             const auto unit=native_disk?16384ULL:2048ULL;
-                            if(native_disk) file_times(destination+8,native.ftCreationTime,native.ftLastAccessTime,native.ftLastWriteTime);
+                            if(native_disk) file_times(destination+8,native);
                             memory.store<std::uint64_t>(destination+40,size);
                             memory.store<std::uint64_t>(destination+48,(size+unit-1)&~(unit-1));
                             memory.store<std::uint32_t>(destination+56,attributes);
@@ -3229,7 +3190,8 @@ struct Xbox::State {
                     }
                 } else if(file.disc_file || file.native==INVALID_HANDLE_VALUE) result=write_protected;
                 else if(type==19 || type==20) {
-                    if(argument(cpu,3)<8) result=buffer_too_small;
+                    if(!(file.access&write_data)) result=access_denied;
+                    else if(argument(cpu,3)<8) result=buffer_too_small;
                     else {
                         const auto size=memory.load<std::uint64_t>(argument(cpu,2));
                         if(size>INT64_MAX) result=invalid_parameter;
@@ -3298,13 +3260,13 @@ struct Xbox::State {
             if(name && !relative) {
                 const auto path=writable_path(*name);
                 if(!path) {finish(cpu,8,name_not_found);return;}
-                WIN32_FILE_ATTRIBUTE_DATA data{};
-                if(!GetFileAttributesExW(path->c_str(),GetFileExInfoStandard,&data)) {finish(cpu,8,file_error(GetLastError()));return;}
+                FileMetadata data{};
+                if(!file_metadata(*path,data)) {finish(cpu,8,file_error(GetLastError()));return;}
                 const auto output=argument(cpu,1);
-                file_times(output,data.ftCreationTime,data.ftLastAccessTime,data.ftLastWriteTime);
-                const auto size=(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)?0ULL:(static_cast<std::uint64_t>(data.nFileSizeHigh)<<32)|data.nFileSizeLow;
+                file_times(output,data);
+                const auto size=data.size;
                 memory.store<std::uint64_t>(output+32,(size+16383)&~16383ULL);memory.store<std::uint64_t>(output+40,size);
-                memory.store<std::uint32_t>(output+48,data.dwFileAttributes);finish(cpu,8,success);return;
+                memory.store<std::uint32_t>(output+48,data.attributes);finish(cpu,8,success);return;
             }
             auto entry=disc && relative?disc->lookup(*relative):std::nullopt;
             if(!entry) {finish(cpu,8,disc?name_not_found:no_media);return;}
@@ -5007,9 +4969,10 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
             memory.store(object,dir);memory.store(object+4,pattern);
             memory.store<std::uint16_t>(pattern,9);memory.store<std::uint16_t>(pattern+2,9);
             memory.store(pattern+4,area+0x300+static_cast<std::uint32_t>(saved_directory.size()));
+            constexpr std::uint64_t save_time=132854203780000000ULL;
             for(auto attributes:{FILE_ATTRIBUTE_READONLY,FILE_ATTRIBUTE_NORMAL}) {
                 memory.fill_elements<std::uint8_t>(basic,0,36,false);
-                for(unsigned i=0;i<3;++i) memory.store<std::uint64_t>(basic+i*8,132854203780000000ULL+i*10000000ULL);
+                for(unsigned i=0;i<4;++i) memory.store<std::uint64_t>(basic+i*8,save_time+i*10000000ULL);
                 memory.store<std::uint32_t>(basic+32,attributes);
                 require(invoke(0xFFF00000U+226*16,{handle,io,basic,36,4})==success,"set save times and read-only attribute");
                 require(invoke(0xFFF00000U+211*16,{handle,io,basic,36,4})==success &&
@@ -5020,7 +4983,8 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
                 require((flags&FILE_ATTRIBUTE_READONLY)==(attributes&FILE_ATTRIBUTE_READONLY) &&
                     flags==memory.load<std::uint32_t>(network+48) && flags==memory.load<std::uint32_t>(named+48) &&
                     flags==memory.load<std::uint32_t>(entry+56),"save attributes agree by handle, name and directory entry");
-                require(memory.load<std::uint64_t>(basic)!=0 && !std::memcmp(memory.access(basic,32),memory.access(network,32),32) &&
+                require(memory.load<std::uint64_t>(basic)!=0 && memory.load<std::uint64_t>(basic+24)==save_time+30000000ULL &&
+                    !std::memcmp(memory.access(basic,32),memory.access(network,32),32) &&
                     !std::memcmp(memory.access(basic,32),memory.access(named,32),32) &&
                     !std::memcmp(memory.access(basic,32),memory.access(entry+8,32),32) &&
                     memory.load<std::uint64_t>(entry+40)==profile_size && memory.load<std::uint32_t>(entry+60)==9 &&
@@ -5164,7 +5128,7 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
             require(invoke(0xD6420,{})==3,"original game accepts the imported signature, checksum and version");
         }
     }
-    return std::format("{{\"format\":\"b2-storage-check-v1\",\"passed\":true,\"game_booted\":false,\"cases\":{},\"vehicle_detail_cases\":{},\"profile_bytes\":31748,\"reopened\":true,\"overwritten\":true,\"async_write\":true,\"runtime_decoder\":false,\"graphics_checked\":{},\"graphics_status\":{},\"storage\":{}}}",checks,vehicle_detail_cases,graphics_checked,json(graphics_checked?"checked":"unsupported-metal-gpu"),json(utf8(std::filesystem::absolute(output).wstring())));
+    return std::format("{{\"format\":\"b2-storage-check-v1\",\"passed\":true,\"game_booted\":false,\"cases\":{},\"vehicle_detail_cases\":{},\"profile_bytes\":31748,\"reopened\":true,\"overwritten\":true,\"async_write\":true,\"runtime_decoder\":false,\"graphics_checked\":{},\"graphics_status\":{},\"storage\":{}}}",checks,vehicle_detail_cases,graphics_checked,json(graphics_checked?"checked":"unsupported-metal-gpu"),json(path_text(std::filesystem::absolute(output))));
 }
 std::string check_mods(const std::filesystem::path& executable,const std::filesystem::path& disc_path,const std::filesystem::path& output) {
     Xbe image(executable);Disc disc(disc_path);
@@ -6065,13 +6029,6 @@ bool title_music(Cpu& cpu,Memory& memory,std::uint32_t address) {
     if(&host.memory!=&memory) throw NativeBoundary(address,"music controls received another guest memory");
     HostFloatingScope floating(cpu.floating);return host.music_control(cpu,address);
 }
-Cpu& Xbox::isolated_cpu() {
-    if(state_->current || !state_->threads.empty()) throw std::runtime_error("Isolated CPU requires an unused Xbox provider");
-    auto& thread=state_->create(0,0,0,state_->image.stack_commit,0,false);
-    state_->current=state_->isolated_owner=&thread;thread.cpu.preempt=nullptr;return thread.cpu;
-}
-void Xbox::isolated_io() {state_->pump_isolated();}
-BootResult Xbox::isolated_result() const {return state_->inspect();}
 void title_enhancement(Cpu& cpu,Memory& memory,std::uint32_t address) {
     if(!cpu.kernel || !cpu.kernel->context || cpu.kernel->entries[255]!=Xbox::State::dispatch_kernel<255>)
         throw NativeBoundary(address,"title enhancement requires the verified Xbox host provider");

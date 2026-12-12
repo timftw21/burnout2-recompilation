@@ -355,6 +355,15 @@ std::string inspect_performance(const std::filesystem::path& capture,const std::
         std::uint64_t remaining=frame.interval;for(auto ns:frame.phases) {if(ns>remaining) throw std::runtime_error("Overlapping performance phase times");remaining-=ns;}
         if(remaining) throw std::runtime_error("Incomplete performance phase times");previous=frame.time;
     }
+    const auto check_times=[&](auto records) {
+        std::uint64_t last=0;
+        for(const auto& record:records) {
+            if(record.time<last || record.time>h.duration) throw std::runtime_error("Invalid performance sample timeline");
+            last=record.time;
+        }
+    };
+    check_times(std::span(data->samples).first(h.samples));
+    check_times(std::span(data->resources).first(h.resources));
     if(std::filesystem::exists(output)) throw std::runtime_error("Use a fresh performance report directory");
     reports(*data,output);return summary(*data);
 }

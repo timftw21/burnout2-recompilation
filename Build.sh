@@ -88,7 +88,12 @@ if [[ $platform == macos ]]; then
 fi
 fresh=()
 cache="$build_directory/CMakeCache.txt"
-if [[ -f $cache ]] && { [[ $(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$cache") != "$root" ]] || [[ $(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$cache") != "$build_directory" ]]; }; then
+# SDK upgrades can remove the cached toolchain even when the project hasn't moved.
+if [[ -f $cache ]] && {
+    [[ $(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$cache") != "$root" ]] ||
+    [[ $(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$cache") != "$build_directory" ]] ||
+    [[ ! -x $(sed -n 's/^CMAKE_AR:FILEPATH=//p' "$cache") ]]
+}; then
     fresh=(--fresh)
 fi
 configured_game=false

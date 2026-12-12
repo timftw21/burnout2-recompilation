@@ -160,6 +160,8 @@ struct Audio::Capture {
 std::unique_ptr<Audio::Capture> Audio::snapshot() {
     auto capture=std::make_unique<Capture>();
     std::array<std::span<const std::byte>,256> sources;
+    constexpr std::size_t limit=64*1024*1024;
+    std::size_t queued_bytes=0;
     std::array<std::vector<std::byte>,256> queued;
     std::vector<std::pair<std::uintptr_t,std::uintptr_t>> ranges;ranges.reserve(256);
     {
@@ -170,6 +172,8 @@ std::unique_ptr<Audio::Capture> Audio::snapshot() {
             if(const auto* packets=voices_[i].packets.get()) {
                 for(unsigned n=packets->done;n<packets->count;++n) {
                     const auto data=packets->slots[(packets->head+n)%packets->slots.size()].data;
+                    if(data.size()>limit-queued_bytes) throw std::runtime_error("Queued audio exceeds 64 MiB");
+                    queued_bytes+=data.size();
                     queued[i].insert(queued[i].end(),data.begin(),data.end());
                 }
                 sources[i]=queued[i];auto& state=capture->voices[i];
@@ -192,7 +196,7 @@ std::unique_ptr<Audio::Capture> Audio::snapshot() {
         else merged.push_back(range);
     }
     std::size_t total=0;for(const auto& range:merged) total+=range.second-range.first;
-    if(total>64*1024*1024) throw std::runtime_error("Audio capture source banks exceed 64 MiB");
+    if(total>limit) throw std::runtime_error("Audio capture source banks exceed 64 MiB");
     capture->data.resize(total);capture->offsets.fill(UINT32_MAX);std::size_t offset=0;
     for(const auto& range:merged) {
         const auto size=range.second-range.first;
@@ -208,15 +212,16 @@ std::unique_ptr<Audio::Capture> Audio::snapshot() {
 }
 void Audio::restore(const Capture& capture) {
     for(unsigned i=0;i<voices_.size();++i) {
-        auto& value=voices_[i];value=Voice{};static_cast<VoiceState&>(value)=capture.voices[i];
-        if(!value.used) continue;
+        auto& value=voices_[i];value=Voice{};
+        if(!capture.voices[i].used) continue;
+        static_cast<VoiceState&>(value)=capture.voices[i];
         validate(value.format,value.bus!=AudioBus::none);
         const auto invalid=[](float number){return !std::isfinite(number);};
         if(static_cast<unsigned>(value.bus)>static_cast<unsigned>(AudioBus::effects_manual) ||
             (value.bus==AudioBus::none?value.input_bin!=UINT32_MAX:value.input_bin>=32) ||
             value.bin_count>8 || value.route>256 ||
-            !std::isfinite(value.cursor) || value.cursor<0 || !std::isfinite(value.step) || value.step<=0 ||
-            !std::isfinite(value.spatial_pitch) || value.spatial_pitch<=0 ||
+            !std::isfinite(value.cursor) || value.cursor<0 || value.cursor>UINT32_MAX || !std::isfinite(value.step) || value.step<=0 ||
+            !std::isfinite(value.spatial_pitch) || value.spatial_pitch<=0 || value.step*value.spatial_pitch>UINT32_MAX ||
             invalid(value.gain) || invalid(value.headroom) || invalid(value.spatial_gain) ||
             std::ranges::any_of(value.previous_gains,invalid) ||
             std::ranges::any_of(value.block,invalid) || std::ranges::any_of(value.bin_gains,invalid) ||
@@ -266,7 +271,7 @@ void Audio::capture(const std::filesystem::path& directory) {
         file.write(reinterpret_cast<const char*>(scratch.data()),scratch.size());
     }
     file.write(reinterpret_cast<const char*>(saved->data.data()),saved->data.size());
-    if(!file) throw std::runtime_error("Audio capture write failed");
+    file.close();if(!file) throw std::runtime_error("Audio capture write failed");
     auto next=stream_?std::make_unique<Live>():nullptr;
     {StreamLock lock(stream_);next.swap(live_);}
     if(next) {
@@ -294,6 +299,14 @@ std::string Audio::inspect_capture(const std::filesystem::path& source,const std
     const auto read=[&](auto& value){file.read(position,std::as_writable_bytes(std::span(&value,1)));position+=sizeof(value);};
     if(u32(header,8)==sizeof(VoiceState)) read(saved->voices);
     else for(auto& voice:saved->voices) read(static_cast<VoiceControls&>(voice));
+    // Validate serialized object representations before reading them as bool.
+    const auto check_flag=[](const bool& flag) {
+        static_assert(sizeof(bool)==1);
+        if(std::as_bytes(std::span(&flag,1)).front()>std::byte{1}) throw std::runtime_error("Invalid captured audio flag");
+    };
+    for(const auto& voice:saved->voices) {
+        check_flag(voice.used);check_flag(voice.playing);check_flag(voice.loop);check_flag(voice.gains_ready);
+    }
     read(saved->offsets);read(saved->headroom);
     if(u32(header,20)) {
         File effects_file(image_path);if(effects_file.size()>65536) throw std::runtime_error("Captured audio effect image exceeds 64 KiB");
@@ -308,6 +321,7 @@ std::string Audio::inspect_capture(const std::filesystem::path& source,const std
             read(saved->effects->state.coefficient_origins);read(saved->effects->state.coefficient_remaining);
         }
         auto& effect=*saved->effects;
+        check_flag(effect.reverb);check_flag(effect.state.negative);check_flag(effect.state.zero);check_flag(effect.state.overflow);
         if(effect.count!=image.effects.size() || effect.available>32 || effect.cursor>32 || effect.available+effect.cursor>32 ||
             effect.dirty_first>0x6000 || effect.dirty_end>0x6000 ||
             std::ranges::any_of(effect.state.coefficient_remaining,[](unsigned count){return count>Dsp::coefficient_blocks;}) ||
@@ -700,9 +714,14 @@ void Audio::packets(std::uint32_t id,unsigned capacity) {
     if(value.bus!=AudioBus::none || !value.source.empty() || value.packets) throw std::runtime_error("Invalid packet-stream voice");
     value.packets=std::move(packets);
 }
+Audio::Voice& Audio::packet_voice(std::uint32_t id) {
+    auto& value=voice(id);
+    if(!value.packets) throw std::runtime_error("Audio voice is not a packet stream");
+    return value;
+}
 bool Audio::packet(std::uint32_t id,std::span<const std::byte> data,std::uint32_t token) {
-    StreamLock lock(stream_);auto& value=voice(id);auto& packets=*value.packets;
-    if(data.empty()) throw std::runtime_error("Cannot submit an empty audio packet");
+    StreamLock lock(stream_);auto& value=packet_voice(id);auto& packets=*value.packets;
+    if(data.empty() || data.size()>UINT32_MAX) throw std::runtime_error("Invalid audio packet length");
     const auto count=frames(value.format,static_cast<std::uint32_t>(data.size()));
     if(packets.count==packets.slots.size()) return false;
     packets.slots[(packets.head+packets.count)%packets.slots.size()]={data,{token,static_cast<std::uint32_t>(data.size()),0}};
@@ -714,7 +733,7 @@ bool Audio::packet(std::uint32_t id,std::span<const std::byte> data,std::uint32_
     value.playing=!packets.paused && !packets.envelope_complete;publish_status(value);return true;
 }
 unsigned Audio::completed(std::uint32_t id,std::span<AudioCompletion> output) {
-    StreamLock lock(stream_);auto& packets=*voice(id).packets;
+    StreamLock lock(stream_);auto& packets=*packet_voice(id).packets;
     const auto count=std::min<unsigned>(packets.done,static_cast<unsigned>(output.size()));
     for(unsigned i=0;i<count;++i) {
         auto& item=packets.slots[(packets.head+i)%packets.slots.size()];output[i]=item.completion;item={};
@@ -722,7 +741,7 @@ unsigned Audio::completed(std::uint32_t id,std::span<AudioCompletion> output) {
     packets.head=(packets.head+count)%packets.slots.size();packets.count-=count;packets.done-=count;return count;
 }
 std::uint32_t Audio::packet_status(std::uint32_t id) {
-    StreamLock lock(stream_);const auto& value=voice(id);const auto& packets=*value.packets;
+    StreamLock lock(stream_);const auto& value=packet_voice(id);const auto& packets=*value.packets;
     std::uint32_t status=packets.count<packets.slots.size()?1:0;
     if(packets.paused) status|=0x20000;
     else if(value.playing) status|=0x10000;
@@ -731,7 +750,7 @@ std::uint32_t Audio::packet_status(std::uint32_t id) {
     return status;
 }
 void Audio::pause(std::uint32_t id,unsigned mode) {
-    StreamLock lock(stream_);auto& value=voice(id);auto& packets=*value.packets;
+    StreamLock lock(stream_);auto& value=packet_voice(id);auto& packets=*value.packets;
     if(mode!=0 && mode!=1 && mode!=3) throw std::runtime_error("Unsupported audio stream pause mode");
     packets.paused=mode==1 || (mode==3 && !packets.started);
     value.playing=!packets.paused && !packets.envelope_complete && packets.count>packets.done;
@@ -739,7 +758,7 @@ void Audio::pause(std::uint32_t id,unsigned mode) {
 }
 void Audio::flush(std::uint32_t id,unsigned flags) {
     if(flags&~7U) throw std::runtime_error("Unsupported audio stream flush flags");
-    StreamLock lock(stream_);auto& value=voice(id);auto& packets=*value.packets;
+    StreamLock lock(stream_);auto& value=packet_voice(id);auto& packets=*value.packets;
     // Original default stream envelopes have zero release time. ENVELOPE2
     // retains completion and prevents reactivation until a regular Flush.
     if((flags&4) && (packets.envelope_complete || !packets.started)) return;
@@ -757,7 +776,7 @@ void Audio::flush(std::uint32_t id,unsigned flags) {
     publish_status(value);
 }
 void Audio::discontinuity(std::uint32_t id) {
-    StreamLock lock(stream_);voice(id).packets->discontinuous=true;
+    StreamLock lock(stream_);packet_voice(id).packets->discontinuous=true;
 }
 bool Audio::next_packet(Voice& value) {
     auto& packets=*value.packets;
@@ -840,20 +859,21 @@ void Audio::mix_bins(std::span<float> output,unsigned frame_count) {
         if(!value.used || !value.playing || value.bus!=AudioBus::none) continue;
         const auto channels=value.format.channels;
         std::array<std::array<float,2>,32> samples;unsigned count=0;
+        const bool looping=value.loop && value.loop_frames && !value.packets;
+        const auto loop_end=value.loop_start+value.loop_frames;
+        const auto wrap=[&] {
+            if(value.cursor>=loop_end) {
+                value.cursor=value.loop_start+std::fmod(value.cursor-value.loop_start,static_cast<double>(value.loop_frames));
+                value.cached_block=UINT32_MAX;
+            }
+        };
+        if(looping) wrap();
         for(;count<frame_count;++count) {
-            if(value.packets && !next_packet(value)) break;
-            if(value.cursor>=value.play_frames) {
-                if(!value.loop || !value.loop_frames){value.playing=false;publish_status(value);break;}
-                value.cursor=value.loop_start+std::fmod(value.cursor-value.loop_start,static_cast<double>(value.loop_frames));
-                value.cached_block=UINT32_MAX;
-            }
-            if(value.loop && value.cursor>=value.loop_start+value.loop_frames) {
-                value.cursor=value.loop_start+std::fmod(value.cursor-value.loop_start,static_cast<double>(value.loop_frames));
-                value.cached_block=UINT32_MAX;
-            }
+            if(value.packets) {if(!next_packet(value)) break;}
+            else if(value.cursor>=value.play_frames) break;
             const auto first=static_cast<std::uint32_t>(value.cursor);
             auto second=first+1;
-            if(value.loop && second>=value.loop_start+value.loop_frames) second=value.loop_start;
+            if(looping && second>=loop_end) second=value.loop_start;
             else second=std::min(second,value.play_frames-1);
             const auto blend=static_cast<float>(value.cursor-first);
             const auto a=sample(value,value.play_start+first);auto b=sample(value,value.play_start+second);
@@ -866,10 +886,11 @@ void Audio::mix_bins(std::span<float> output,unsigned frame_count) {
             }
             for(unsigned channel=0;channel<channels;++channel) samples[count][channel]=a[channel]+(b[channel]-a[channel])*blend;
             value.cursor+=value.step*value.spatial_pitch;
+            if(looping) wrap();
         }
         mix_voice(value,std::span(samples).first(count),output,frame_count);
         if(value.packets) {if(value.playing) next_packet(value);}
-        else if(!value.loop && value.cursor>=value.play_frames){value.cursor=value.play_frames;value.playing=false;publish_status(value);}
+        else if(!looping && value.cursor>=value.play_frames){value.cursor=value.play_frames;value.playing=false;publish_status(value);}
         publish_position(value);
     }
     for(unsigned id=0;id<voices_.size();++id) {

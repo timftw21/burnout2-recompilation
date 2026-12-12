@@ -283,7 +283,7 @@ unsigned check_compare() {
         Memory expected_memory(base, expected_bytes);
         expected_memory.store<std::uint32_t>(stack - 4, original.registers[esi]);
         expected_memory.store<std::uint32_t>(stack - 8, original.registers[edi]);
-        const auto comparison = std::memcmp(bytes.data() + left - base, bytes.data() + right - base, 16);
+        const auto comparison = std::memcmp(bytes.data() + (left - base), bytes.data() + (right - base), 16);
         auto expected = original.registers;
         expected[eax] = comparison < 0 ? UINT32_MAX : comparison > 0 ? 1U : 0U;
         if (left != right) expected[ecx] = mismatch < 0 ? 0U : 15U - mismatch;

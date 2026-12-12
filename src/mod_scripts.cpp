@@ -127,7 +127,7 @@ struct Sandbox {
     std::string id;
     std::unique_ptr<lua_State,decltype(&lua_close)> state{nullptr,lua_close};
     Sandbox(MemoryBudget& memory,std::string_view name,unsigned initial_fov):id(name) {
-        c.memory=&memory;c.current_fov=initial_fov;state.reset(lua_newstate(allocate,&c));
+        c.memory=&memory;c.current_fov=initial_fov;state.reset(lua_newstate(allocate,&c,luaL_makeseed(nullptr)));
         if(!state) throw std::runtime_error("Cannot create the bounded Lua sandbox");
         *static_cast<Context**>(lua_getextraspace(state.get()))=&c;
     }

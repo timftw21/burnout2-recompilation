@@ -2,10 +2,11 @@
 # Native Linux build and launch inside a user-installed Flatpak environment.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-runtime=25.08
+runtime=26.08
 sdk=org.freedesktop.Sdk
 platform=org.freedesktop.Platform
-extension=org.freedesktop.Sdk.Extension.llvm20
+llvm=llvm23
+extension=org.freedesktop.Sdk.Extension.$llvm
 build_directory="$root/build/steamdeck"
 game="$build_directory/Release/b2"
 cd -- "$root"
@@ -20,21 +21,21 @@ case ${1:-} in
         shift
         # The SDK and host keep the same source/disc paths; no copy of the disc.
         exec flatpak run --user --devel --share=network --filesystem=host \
-            --env=FLATPAK_ENABLE_SDK_EXT=llvm20 --command=bash "$sdk/x86_64/$runtime" \
+            --env=FLATPAK_ENABLE_SDK_EXT="$llvm" --command=bash "$sdk/x86_64/$runtime" \
             "$root/cmake/steamdeck.sh" inside-build "$@"
         ;;
     inside-build)
         shift
-        [[ -f /.flatpak-info && -f /usr/lib/sdk/llvm20/enable.sh ]] || { printf '%s\n' 'Run this build through the Steam Deck installer.' >&2; exit 1; }
-        source /usr/lib/sdk/llvm20/enable.sh
+        [[ -f /.flatpak-info && -f "/usr/lib/sdk/$llvm/enable.sh" ]] || { printf '%s\n' 'Run this build through the Steam Deck installer.' >&2; exit 1; }
+        source "/usr/lib/sdk/$llvm/enable.sh"
         source "$root/cmake/cmake-linux.sh"
         # The SDK has Vulkan headers but omits the SPIR-V grammar headers.
-        spirv="$root/build/deps/spirv-headers-steamdeck"
+        spirv="$root/build/deps/spirv-headers-steamdeck-1.4.363.0"
         if [[ ! -f $spirv/include/spirv/unified1/spirv.h ]]; then
             archive="$root/build/deps/spirv-headers-steamdeck.tar.gz"
-            checksum=1b220e3eec1714f0451b0e3652979bd280edf10893f617837b88e6359a804ded
+            checksum=a9bb9c48713245eacf97cc539b6f1d45405a92d8813f8b82e635f0a085ee9898
             mkdir -p -- "$spirv"
-            curl -fL --retry 2 https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/04f10f650d514df88b76d25e83db360142c7b174 -o "$archive.download"
+            curl -fL --retry 2 https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/496543121ce6419f23d6fa5d7194ba66c36212d2 -o "$archive.download"
             [[ $(sha256sum "$archive.download" | cut -d' ' -f1) == "$checksum" ]] || { printf '%s\n' 'SPIR-V headers checksum mismatch.' >&2; exit 1; }
             mv -f -- "$archive.download" "$archive"
             tar -xzf "$archive" --strip-components=1 -C "$spirv"
@@ -54,6 +55,8 @@ case ${1:-} in
     play)
         shift
         [[ -x $game ]] || { printf '%s\n' 'Run Install.sh --steamdeck to build the game first.' >&2; exit 1; }
+        # An existing game still needs its original runtime until rebuilt.
+        if [[ -s $build_directory/runtime ]]; then runtime=$(<"$build_directory/runtime"); fi
         # Steam's host loader paths must not replace the runtime's libraries.
         unset LD_LIBRARY_PATH LD_PRELOAD
         # Keep XWayland available even when a Wayland socket exists: Gaming Mode

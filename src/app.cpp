@@ -463,6 +463,8 @@ struct App {
     FramePacer pacer,source_pacer;
     FrameRate display_rate,game_rate;
     Performance performance;
+    // Hold the full 30 seconds at the highest selectable rate (1000 Hz).
+    static constexpr std::size_t benchmark_capacity=30*1000+1;
     std::vector<std::uint64_t> benchmark_frames;
     std::uint64_t benchmark_started=0;
     unsigned benchmark_dropped=0;
@@ -816,6 +818,7 @@ struct App {
             auto sorted=intervals;std::ranges::sort(sorted);
             const auto percentile=[&](double p) {return sorted[std::min(sorted.size()-1,std::size_t(std::ceil(p*sorted.size()))-1)]/1000000.0;};
             const auto elapsed=benchmark_frames.back()-benchmark_frames.front();
+            if(!elapsed) throw std::runtime_error("Benchmark has no elapsed frame time");
             const auto directory=std::filesystem::path("build/captures")/std::format("benchmark-{}",SDL_GetTicksNS());
             std::filesystem::create_directories(directory);
             std::ofstream out(directory/"benchmark.json");
@@ -823,13 +826,13 @@ struct App {
                 json(benchmark_cpu),json(renderer->adapter()),json(benchmark_build),benchmark_properties,benchmark_properties==benchmark_settings(),duration/1000000.0,elapsed/1000000.0,intervals.size(),
                 intervals.size()*1000000000.0/elapsed,percentile(.5),percentile(.95),percentile(.99),percentile(1),benchmark_dropped);
             for(std::size_t i=0;i<intervals.size();++i) {if(i) out<<',';out<<intervals[i];}
-            out<<"]}\n";if(!out) throw std::runtime_error("Cannot save frame benchmark");
+            out<<"]}\n";out.close();if(!out) throw std::runtime_error("Cannot save frame benchmark");
             log_message("Benchmark saved: "+directory.string());
         } catch(const std::exception& error) {log_message(error.what());}
     }
     void start_benchmark() {
         if(!playing || benchmark_started) return;
-        stop_performance();benchmark_frames.clear();benchmark_frames.reserve(8192);benchmark_dropped=0;
+        stop_performance();benchmark_frames.clear();benchmark_frames.reserve(benchmark_capacity);benchmark_dropped=0;
 #if defined(__LLVM_INSTR_PROFILE_GENERATE)
         __llvm_profile_reset_counters();
 #endif
@@ -1735,7 +1738,7 @@ struct App {
         if(performance.active()) performance.source_frame(renderer->stats().published_frames+1,performance_counters());
         if(benchmark_started) {
             if(now-benchmark_started<30000000000ULL) {
-                if(benchmark_frames.size()<8192) benchmark_frames.push_back(now);else ++benchmark_dropped;
+                if(benchmark_frames.size()<benchmark_capacity) benchmark_frames.push_back(now);else ++benchmark_dropped;
             }
         }
         renderer->publish_frame();source_pacer.advance();
@@ -2384,21 +2387,20 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     resize(640,480);
     app.poll();
     auto& renderer=*app.renderer;
-    const auto pattern=[](int dx,int dy,bool occlusion=false,bool overlay=true) {
+    const auto pattern=[](int dx,int dy) {
         std::vector<std::byte> bytes(640*480*4);
         for(int y=0;y<480;++y) for(int x=0;x<640;++x) {
             const auto value=static_cast<unsigned>(std::clamp(128+31*std::sin((x-dx)*0.071)+34*std::cos((y-dy)*0.083)+
                 42*std::sin((x-dx)*0.043+(y-dy)*0.057),0.0,255.0));
-            const bool hud=overlay && x>=40 && x<120 && y>=20 && y<44;
+            const bool hud=x>=40 && x<120 && y>=20 && y<44;
             const auto offset=(y*640+x)*4;
             bytes[offset]=bytes[offset+1]=bytes[offset+2]=std::byte(hud?255:value);bytes[offset+3]=std::byte{255};
-            if(occlusion && x>=240 && x<320 && y>=180 && y<260) {bytes[offset]=bytes[offset+2]=std::byte{0};bytes[offset+1]=std::byte{255};}
         }
         return bytes;
     };
-    const auto original=pattern(0,0),translated=pattern(16,8),middle=pattern(8,4);
+    const auto original=pattern(0,0),translated=pattern(16,8);
     const auto upload=[&](const std::vector<std::byte>& bytes) {return renderer.upload({640,480,TextureFormat::argb8_linear,bytes});};
-    const auto previous_texture=upload(original),current_texture=upload(translated),occluded_texture=upload(pattern(16,8,true));
+    const auto previous_texture=upload(original),current_texture=upload(translated);
     const auto draw=[&](std::uint32_t texture) {
         RenderState state;state.primitive=8;state.textures[0]=texture;state.texture_modes[0]=1;state.final_inputs={8,0x1800};
         constexpr Float4 p[]={{-1,1,0,1},{1,1,0,1},{1,-1,0,1},{-1,-1,0,1}};

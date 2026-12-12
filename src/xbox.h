@@ -99,9 +99,6 @@ public:
     void capture_frame(const std::filesystem::path& directory,bool automated=false);
     void performance_recording(bool);
     PerfCounters performance_counters() const;
-    Cpu& isolated_cpu();
-    void isolated_io();
-    BootResult isolated_result() const;
 private:
     friend void native_platform(Cpu&,Memory&,std::uint32_t);
     friend void title_enhancement(Cpu&,Memory&,std::uint32_t);
@@ -122,7 +119,6 @@ std::string check_storage(const std::filesystem::path& xbe,const std::filesystem
 std::string check_visibility(const std::filesystem::path& xbe,const std::filesystem::path& output,bool warp=false);
 std::string check_replays(const std::filesystem::path& xbe,const std::filesystem::path& disc,const std::filesystem::path& output);
 std::string check_mods(const std::filesystem::path& xbe,const std::filesystem::path& disc,const std::filesystem::path& output);
-std::string check_prediction_race(const std::filesystem::path& xbe,const std::filesystem::path& disc,const std::filesystem::path& output);
 std::string check_track_import(const std::filesystem::path& xbe,const std::filesystem::path& disc,const std::filesystem::path& assets,const std::filesystem::path& output);
 std::string check_audio_listener(const std::filesystem::path& xbe,const std::filesystem::path& output);
 std::string check_music(const std::filesystem::path& xbe,const std::filesystem::path& disc,const std::filesystem::path& output);

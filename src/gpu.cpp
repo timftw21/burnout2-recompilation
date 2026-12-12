@@ -726,15 +726,15 @@ void Gpu::submit(std::uint32_t begin,std::uint32_t end,bool flush) {
         const auto count=(header>>18)&0x7FF,first=header&0x1FFC,subchannel=(header>>13)&7;
         if(count>(end-begin)/4 || (!(header&0x40000000U) && count && first+(count-1)*4>=0x2000))
             throw std::runtime_error("NV2A packet extends beyond its submission or method bank");
-        if(count && subchannel==0) {
+        if(count && subchannel==0 && g.objects[0]==0xD) {
             const bool repeated=(header&0x40000000U)!=0;
-            if(g.objects[0]==0xD && !has_method_effect(first,repeated?1:count)) {
+            if(!has_method_effect(first,repeated?1:count)) {
                 if(repeated) g.registers[0][first/4]=word_at(begin+(count-1)*4);
                 else if(count==1) g.registers[0][first/4]=word_at(begin);
                 else std::memcpy(g.registers[0].data()+first/4,commands+(begin-start),count*4);
                 g.statistics.methods+=count;begin+=count*4;continue;
             }
-            if(g.objects[0]==0xD && repeated && (first==0x1800 || first==0x1808)) {
+            if(repeated && (first==0x1800 || first==0x1808)) {
                 const auto elements=first==0x1800?count*2:count;
                 if(elements>32768-g.indices.size()) throw std::runtime_error("NV097 inline draw exceeds its bound");
                 const auto previous=g.indices.size();g.indices.resize(previous+elements);

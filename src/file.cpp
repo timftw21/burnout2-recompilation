@@ -71,7 +71,11 @@ std::string utf8(std::wstring_view text) {
         throw std::runtime_error("Unicode conversion failed");
     return result;
 #else
-    return std::wstring_convert<std::codecvt_utf8<wchar_t>>{}.to_bytes(text.data(),text.data()+text.size());
+    if(text.empty()) return {};
+    std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;
+    auto result=converter.to_bytes(text.data(),text.data()+text.size());
+    if(converter.converted()!=text.size()) throw std::runtime_error("Incomplete Unicode text");
+    return result;
 #endif
 }
 
@@ -83,7 +87,11 @@ std::wstring wide(std::string_view text) {
     std::wstring result(count,0);
     MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),result.data(),count);return result;
 #else
-    return std::wstring_convert<std::codecvt_utf8<wchar_t>>{}.from_bytes(text.data(),text.data()+text.size());
+    if(text.empty()) return {};
+    std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;
+    auto result=converter.from_bytes(text.data(),text.data()+text.size());
+    if(converter.converted()!=text.size()) throw std::runtime_error("Incomplete Unicode text");
+    return result;
 #endif
 }
 std::string path_text(const std::filesystem::path& path) {
@@ -93,14 +101,22 @@ std::string utf8(std::u16string_view text) {
 #ifdef _WIN32
     return utf8(std::wstring_view(reinterpret_cast<const wchar_t*>(text.data()),text.size()));
 #else
-    return std::wstring_convert<std::codecvt_utf8_utf16<char16_t>,char16_t>{}.to_bytes(text.data(),text.data()+text.size());
+    if(text.empty()) return {};
+    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>,char16_t> converter;
+    auto result=converter.to_bytes(text.data(),text.data()+text.size());
+    if(converter.converted()!=text.size()) throw std::runtime_error("Incomplete Unicode text");
+    return result;
 #endif
 }
 std::u16string utf16(std::string_view text) {
 #ifdef _WIN32
     const auto value=wide(text);return {reinterpret_cast<const char16_t*>(value.data()),value.size()};
 #else
-    return std::wstring_convert<std::codecvt_utf8_utf16<char16_t>,char16_t>{}.from_bytes(text.data(),text.data()+text.size());
+    if(text.empty()) return {};
+    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>,char16_t> converter;
+    auto result=converter.from_bytes(text.data(),text.data()+text.size());
+    if(converter.converted()!=text.size()) throw std::runtime_error("Incomplete Unicode text");
+    return result;
 #endif
 }
 

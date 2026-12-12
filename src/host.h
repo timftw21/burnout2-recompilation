@@ -12,7 +12,7 @@
 // POSIX hosts implement these with descriptors, AIO and guarded contexts.
 // No Windows runtime is loaded.
 namespace b2 {
-constexpr DWORD INVALID_FILE_ATTRIBUTES=0xFFFFFFFF,INFINITE=0xFFFFFFFF;
+constexpr DWORD INVALID_FILE_ATTRIBUTES=0xFFFFFFFF;
 constexpr DWORD ERROR_SUCCESS=0,ERROR_FILE_NOT_FOUND=2,ERROR_PATH_NOT_FOUND=3,ERROR_ACCESS_DENIED=5,
     ERROR_INVALID_HANDLE=6,ERROR_NOT_ENOUGH_MEMORY=8,ERROR_INVALID_PARAMETER=87,ERROR_INVALID_NAME=123,
     ERROR_SHARING_VIOLATION=32,ERROR_HANDLE_DISK_FULL=39,ERROR_HANDLE_EOF=38,ERROR_WRITE_PROTECT=19,
@@ -26,7 +26,7 @@ constexpr DWORD GENERIC_READ=0x80000000,GENERIC_WRITE=0x40000000,GENERIC_ALL=0x1
     FILE_ATTRIBUTE_REPARSE_POINT=0x400,FILE_FLAG_WRITE_THROUGH=0x80000000,FILE_FLAG_OVERLAPPED=0x40000000,
     FILE_FLAG_NO_BUFFERING=0x20000000,FILE_FLAG_RANDOM_ACCESS=0x10000000,FILE_FLAG_SEQUENTIAL_SCAN=0x08000000,
     FILE_FLAG_DELETE_ON_CLOSE=0x04000000,FILE_FLAG_BACKUP_SEMANTICS=0x02000000,FILE_FLAG_OPEN_REPARSE_POINT=0x00200000,
-    FILE_BEGIN=0,FILE_CURRENT=1,GetFileExInfoStandard=0,REG_DWORD=4,FIBER_FLAG_FLOAT_SWITCH=1;
+    FILE_BEGIN=0,FILE_CURRENT=1,REG_DWORD=4,FIBER_FLAG_FLOAT_SWITCH=1;
 constexpr DWORD PAGE_NOACCESS=1,PAGE_READONLY=2,PAGE_READWRITE=4,PAGE_WRITECOPY=8,
     PAGE_EXECUTE=0x10,PAGE_EXECUTE_READ=0x20,PAGE_EXECUTE_READWRITE=0x40,PAGE_EXECUTE_WRITECOPY=0x80,
     PAGE_GUARD=0x100,PAGE_NOCACHE=0x200,PAGE_WRITECOMBINE=0x400;
@@ -34,11 +34,6 @@ constexpr DWORD MEM_COMMIT=0x1000,MEM_RESERVE=0x2000,MEM_DECOMMIT=0x4000,MEM_REL
 struct FILETIME {DWORD dwLowDateTime=0,dwHighDateTime=0;};
 struct SYSTEMTIME {WORD wYear,wMonth,wDayOfWeek,wDay,wHour,wMinute,wSecond,wMilliseconds;};
 union ULARGE_INTEGER {struct {DWORD LowPart,HighPart;};std::uint64_t QuadPart;};
-struct BY_HANDLE_FILE_INFORMATION {
-    DWORD dwFileAttributes;FILETIME ftCreationTime,ftLastAccessTime,ftLastWriteTime;
-    DWORD dwVolumeSerialNumber,nFileSizeHigh,nFileSizeLow,nNumberOfLinks,nFileIndexHigh,nFileIndexLow;
-};
-struct WIN32_FILE_ATTRIBUTE_DATA {DWORD dwFileAttributes;FILETIME ftCreationTime,ftLastAccessTime,ftLastWriteTime;DWORD nFileSizeHigh,nFileSizeLow;};
 struct FILE_ALLOCATION_INFO {LARGE_INTEGER AllocationSize;};
 struct FILE_END_OF_FILE_INFO {LARGE_INTEGER EndOfFile;};
 struct FILE_DISPOSITION_INFO {BOOL DeleteFile;};
@@ -49,9 +44,7 @@ DWORD GetLastError();
 HANDLE CreateFileW(const char*,DWORD,DWORD,void*,DWORD,DWORD,HANDLE);
 BOOL CloseHandle(HANDLE);
 DWORD GetFileAttributesW(const char*);
-BOOL GetFileAttributesExW(const char*,DWORD,WIN32_FILE_ATTRIBUTE_DATA*);
 BOOL CreateDirectoryW(const char*,void*);
-BOOL GetFileInformationByHandle(HANDLE,BY_HANDLE_FILE_INFORMATION*);
 BOOL GetFileSizeEx(HANDLE,LARGE_INTEGER*);
 BOOL SetFilePointerEx(HANDLE,LARGE_INTEGER,LARGE_INTEGER*,DWORD);
 BOOL SetFileInformationByHandle(HANDLE,FILE_INFO_BY_HANDLE_CLASS,void*,DWORD);
@@ -75,6 +68,12 @@ void SwitchToFiber(void*);
 }
 #endif
 namespace b2 {
+struct FileMetadata {
+    std::uint64_t created,accessed,written,changed,size;
+    DWORD attributes;
+};
+bool file_metadata(const std::filesystem::path&,FileMetadata&,HANDLE file=INVALID_HANDLE_VALUE);
+bool file_id(HANDLE,std::uint64_t&);
 std::filesystem::path executable_path();
 // Writable folder for settings, saves, mods and logs. It is the executable's
 // folder except for the read-only AppImage and macOS application packages.

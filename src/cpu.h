@@ -296,7 +296,7 @@ public:
     void prefetch(std::uint32_t address) const {
         address=primary_address(address);
         if(address>=base_ && static_cast<std::uint64_t>(address)-base_<bytes_.size())
-            _mm_prefetch(reinterpret_cast<const char*>(bytes_.data()+address-base_),_MM_HINT_NTA);
+            _mm_prefetch(reinterpret_cast<const char*>(bytes_.data()+(address-base_)),_MM_HINT_NTA);
     }
     template<class T> T exchange(std::uint32_t address,T value) {
         auto* target=pointer(address,sizeof(T));

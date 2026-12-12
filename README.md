@@ -22,11 +22,17 @@ I'll try to respond in a timely manner. This is an independent fan project, unaf
 Yes, AI (Codex) assisted in the development of this project. No, this project was not blindly thrown together.
 If you're skeptical, I implore you to try the recompilation for yourself. I take quality control quite seriously!👀
 
-## What's new in 1.16.0
+## What's new in 1.17.0
 
-- **European release support.** The European disc now works alongside the US release. Choose English, French, German, Spanish or Italian in **Game files > Game language**. Saves are shared between both releases.
-- **Sharper HUD outlines in widescreen.** Every outlined HUD text, including the score, timers, lap times and tachometer, keeps its dark outline on both sides at any resolution scale. The original HUD no longer receives Clean HUD's extra outline fill.
-- **Smoother 60 Hz play.** Ghost cars, traffic and props no longer stutter with a 60 FPS limit, and motion blur and menu animations stay consistent near 60 Hz.
+- **Audio playback.** Looping sounds now wrap at the exact end of the loop, even
+  when it falls in the middle of an audio buffer.
+- **Saves and installation.** The game reads file timestamps more accurately and
+  respects file access permissions. Setup checks its temporary file paths
+  before copying your disc image.
+- **Windows performance.** The prebuilt game uses a new LLVM 23.1.7 optimization
+  profile recorded on Airport Terminal 3, covering the starting grid and driving.
+- **Graphics and mods.** Linux and Steam Deck use DXVK 3.2.1, and macOS uses
+  DXMT 0.81. The built-in mod scripting engine now runs Lua 5.5.1.
 
 Coming from a source build? See [Updating between releases](#updating-between-releases)
 to keep your saves. Your own USA or European Xbox XISO is required. Game files are not included.
@@ -91,7 +97,7 @@ support is still being tested.
 - Optional fast loading skips loading transitions and frame delays.
 - Ten achievements with saved progress and animated unlock notifications.
 - Asset replacement mods with saved load order and conflict checks.
-- Texture pack installation from Settings and sandboxed Lua scripting with
+- Texture pack installation from Settings and sandboxed Lua 5.5 scripting with
   supported gameplay events.
 - Optional automatic muting when the game loses focus.
 - Optional Discord Rich Presence with the project's icon and elapsed time.
@@ -316,8 +322,8 @@ provide the visual reference.
   [MPFR](https://www.mpfr.org/): floating-point support for Apple Silicon.
 - [XeGTAO](https://github.com/GameTechDev/XeGTAO): reference for ambient occlusion.
 
-The project is licensed under [GPL-3.0 or later](LICENSE); see [notices](NOTICE.md).
-Releases up to 1.16.0 were MIT-licensed.
+Starting with 1.17.0, releases use the [GNU GPL version 3 or later](LICENSE).
+Releases through 1.16.0 used the MIT License. See [notices](NOTICE.md) for details.
 
 See [third-party notices](THIRD_PARTY_NOTICES.txt) for dependency licenses and
 [research notes](https://github.com/timftw21/burnout2-recompilation/tree/main/research)

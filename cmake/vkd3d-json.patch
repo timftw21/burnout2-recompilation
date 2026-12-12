@@ -1,6 +1,6 @@
 --- a/configure
 +++ b/configure
-@@ -5817 +5817 @@
+@@ -5827 +5827 @@
 -          if $PERL -e "use JSON;" 2>&5
 +          if $PERL -e "use JSON::PP;" 2>&5
 --- a/configure.ac

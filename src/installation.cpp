@@ -29,10 +29,13 @@ void replace_file(const std::filesystem::path& temporary,const std::filesystem::
 struct Temporary {
     std::filesystem::path path;
     explicit Temporary(std::filesystem::path value):path(std::move(value)) {
-        if(std::filesystem::exists(std::filesystem::symlink_status(path)) && !std::filesystem::is_regular_file(std::filesystem::symlink_status(path)))
-            throw std::runtime_error("An unexpected item uses an installation work-file name: "+path_text(path));
         // write_text also stages through NAME.tmp.
         auto partial=path;partial+=".tmp";
+        for(const auto& work:{path,partial}) {
+            const auto status=std::filesystem::symlink_status(work);
+            if(std::filesystem::exists(status) && !std::filesystem::is_regular_file(status))
+                throw std::runtime_error("An unexpected item uses an installation work-file name: "+path_text(work));
+        }
         std::filesystem::remove(path);std::filesystem::remove(partial);
     }
     ~Temporary() {std::error_code error;std::filesystem::remove(path,error);}
@@ -62,7 +65,7 @@ std::filesystem::path real_folder(const std::filesystem::path& path) {
 }
 void extract_game_executable(const std::filesystem::path& iso,const std::filesystem::path& directory) {
     Disc disc(iso);const auto executable=verified(disc).executable;
-    const auto local=real_folder(directory)/"data/local";
+    const auto local=real_folder(directory/"data/local");
     std::filesystem::create_directories(local);
     // An executable from the other accepted release is replaced by the selected disc's.
     if(std::filesystem::exists(local/"default.xbe") && std::filesystem::file_size(local/"default.xbe")==executable->file_size) {
@@ -104,7 +107,7 @@ std::string install_game_files(const std::filesystem::path& iso,const std::files
         if(std::filesystem::space(local).available<disc.size()+entry.size+16*1024*1024)
             throw std::runtime_error("There is not enough free space to copy the game image. Choose another folder or keep the image in its current location.");
         Temporary temporary(local/"game.iso.installing");
-        File source(iso);std::ofstream output(temporary.path,std::ios::binary|std::ios::trunc);
+        File source(iso);std::ofstream output(temporary.path,std::ios::binary|std::ios::noreplace);
         output.exceptions(std::ios::failbit|std::ios::badbit);
         std::vector<std::byte> buffer(1024*1024);unsigned previous=101;
         for(std::uint64_t offset=0;offset<source.size();) {

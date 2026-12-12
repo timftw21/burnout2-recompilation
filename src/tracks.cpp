@@ -32,14 +32,14 @@ std::string text(Bytes data,unsigned offset,unsigned maximum) {
 std::string lower(std::string value) {
     for(auto& c:value) if(c>='A' && c<='Z') c+=32;return value;
 }
-Data read(Disc& disc,const DiscEntry& entry,unsigned offset,unsigned bytes) {
+Data read(Disc& disc,const DiscEntry& entry,std::uint64_t offset,unsigned bytes) {
     require(bytes<=8*1024*1024,"source read exceeds 8 MiB");
     Data data(bytes);disc.read(entry,offset,data);return data;
 }
 void save(const std::filesystem::path& path,Bytes bytes) {
     std::ofstream file(path,std::ios::binary|std::ios::trunc);
     file.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
-    if(!file) throw std::runtime_error("Cannot write imported track: "+path_text(path));
+    file.close();if(!file) throw std::runtime_error("Cannot write imported track: "+path_text(path));
 }
 struct PendingImport {
     std::filesystem::path directory;bool published=false;
@@ -59,8 +59,10 @@ std::vector<Texture> textures(Disc& disc,const DiscEntry& entry,std::string_view
     unsigned cursor=28;std::vector<Texture> result;
     for(unsigned i=0;i<count;++i) {
         require(u32(data,cursor)==0x15 && u32(data,cursor+12)==1,"invalid native texture chunk");
-        const auto end=cursor+12+u32(data,cursor+4),header=cursor+24;
-        require(end<=data.size() && u32(data,header)==5,"unsupported native texture platform");
+        const auto length=u32(data,cursor+4),payload=u32(data,cursor+16);
+        require(length<=data.size()-cursor-12 && payload>=88 && payload+12ULL<=length,"invalid native texture extent");
+        const auto end=cursor+12+length,header=cursor+24;
+        require(u32(data,header)==5,"unsupported native texture platform");
         if(!selected.empty() && lower(text(data,header+8,32))!=selected) {cursor=end;continue;}
         Texture texture{text(data,header+8,32),u16(data,header+80),u16(data,header+82),
             unsigned(data[header+85]),unsigned(data[header+87]),u32(data,header+72),u32(data,header+4),u32(data,header+76)!=0,{}};
@@ -72,11 +74,11 @@ std::vector<Texture> textures(Disc& disc,const DiscEntry& entry,std::string_view
         for(unsigned mip=0;mip<texture.mips;++mip) {
             const auto size=u32(data,offset);offset+=4;
             const auto expected=std::max(1U,(width+3)/4)*std::max(1U,(height+3)/4)*(texture.format==0x0C?8U:16U);
-            require(size==expected && offset<=end && size<=end-offset,"invalid texture mip size");
+            require(size==expected && offset+size<=header+payload,"invalid texture mip size");
             texture.pixels.insert(texture.pixels.end(),data.begin()+offset,data.begin()+offset+size);offset+=size;
             width=std::max(1U,width/2);height=std::max(1U,height/2);
         }
-        require(offset==header+u32(data,cursor+16),"unexpected native mip payload");
+        require(offset==header+payload,"unexpected native mip payload");
         result.push_back(std::move(texture));cursor=end;
     }
     return result;
@@ -122,7 +124,7 @@ std::vector<EnvironmentMesh> environment(Disc& disc,std::string_view filename,bo
     const auto entry=disc.find("tracks/usa2/"+std::string(filename));const auto data=read(disc,entry,0,entry.size);
     const auto clump=chunk(data,0x10),frames=chunk(chunk(clump,0x0E),1);
     const auto atomic=chunk(chunk(clump,0x14),1);const auto frame=u32(atomic,0);
-    require(u32(chunk(clump,1),0)==1 && u32(atomic,4)==0 && frame<u32(frames,0),"unsupported environment instance");
+    require(u32(chunk(clump,1),0)==1 && u32(atomic,4)==0 && frame<u32(frames,0) && 4+56ULL*u32(frames,0)<=frames.size(),"unsupported environment instance");
     // These two clumps have one atomic in an identity frame. Other frames in
     // skys.dff are unused; applying them would rotate the authored skyline.
     for(unsigned field=0;field<12;++field)
@@ -131,13 +133,15 @@ std::vector<EnvironmentMesh> environment(Disc& disc,std::string_view filename,bo
     require(u32(chunk(geometries,1),0)==1 && (u32(vertices,0)==0x3D || u32(vertices,0)==0x7D) &&
         u32(vertices,12)==1,"unsupported environment geometry");
     const auto count=u32(vertices,8),triangles=u32(vertices,4),uv=28+count*4,indices=uv+count*8,positions=indices+triangles*8+24;
-    require(count && count<=65535 && positions+count*24==vertices.size(),"invalid environment vertex extent");
+    require(count && count<=65535 && 52+count*36ULL+triangles*8ULL==vertices.size(),"invalid environment vertex extent");
     const auto materials=chunk(geometry,8);const auto material_count=u32(chunk(materials,1),0);
-    require(material_count==(dome?1U:3U) && triangles==(dome?528U:481U),"unexpected environment mesh count");
+    require(u32(materials,0)==1 && material_count==(dome?1U:3U) && triangles==(dome?528U:481U),"unexpected environment mesh count");
     std::vector<EnvironmentMesh> result;unsigned material_at=12+u32(materials,4);
     for(unsigned material_index=0;material_index<material_count;++material_index) {
-        require(u32(materials,material_at)==7,"invalid environment material");
-        const auto material=materials.subspan(material_at+12,u32(materials,material_at+4)),properties=chunk(material,1);
+        require(materials.size()-material_at>=12 && u32(materials,material_at)==7,"invalid environment material");
+        const auto length=u32(materials,material_at+4);
+        require(length<=materials.size()-material_at-12,"environment material exceeds its parent");
+        const auto material=materials.subspan(material_at+12,length),properties=chunk(material,1);
         EnvironmentMesh output;
         if(u32(properties,12)) {const auto name=chunk(chunk(material,6),2);output.texture=lower(text(name,0,static_cast<unsigned>(name.size())));}
         else output.texture="interstate_white";
@@ -163,7 +167,7 @@ std::vector<EnvironmentMesh> environment(Disc& disc,std::string_view filename,bo
             }
         }
         require(!output.mesh.indices.empty(),"environment material has no triangles");
-        result.push_back(std::move(output));material_at+=12+u32(materials,material_at+4);
+        result.push_back(std::move(output));material_at+=12+length;
     }
     return result;
 }
@@ -171,11 +175,15 @@ unsigned append(Data& output,Bytes bytes,unsigned alignment=16) {
     const auto offset=aligned(static_cast<unsigned>(output.size()),alignment);
     output.resize(offset);output.insert(output.end(),bytes.begin(),bytes.end());return offset;
 }
+unsigned collision_size(Bytes header) {
+    const auto vertices=u32(header,0),triangles=u32(header,16),tree_bytes=u32(header,32);
+    require(vertices<=16384 && triangles<=16384 && u32(header,8)==4 && !u32(header,24),"unsupported collision section");
+    require(tree_bytes>=16 && tree_bytes<=128*1024,"invalid collision tree size");
+    return (vertices+triangles)*16+vertices*4;
+}
 void collision(Disc& disc,const DiscEntry& hit,unsigned& cursor,Data& sector) {
     const auto header=read(disc,hit,cursor,48);cursor+=48;
-    const auto vertices=u32(header,0),triangles=u32(header,16),vertex_extra=u32(header,8),triangle_extra=u32(header,24);
-    require(vertices<=16384 && triangles<=16384 && vertex_extra==4 && !triangle_extra,"unsupported collision section");
-    const auto size=(vertices+triangles)*16+vertices*vertex_extra;
+    const auto vertices=u32(header,0),triangles=u32(header,16),size=collision_size(header);
     auto source=read(disc,hit,cursor,size);cursor+=size;
     // Surface numbers are game-specific. Match the original rolling-resistance
     // groups (B1 B9EB8, B2 5FB90), and the solid/non-solid boundary in BA9B4 /
@@ -191,7 +199,7 @@ void collision(Disc& disc,const DiscEntry& hit,unsigned& cursor,Data& sector) {
     const auto t=append(sector,Bytes(source).subspan(vertices*16,triangles*16));
     for(unsigned i=0;i<triangles;++i) for(unsigned j=0;j<3;++j)
         require(u32(source,vertices*16+i*16+j*4)<vertices,"collision triangle references a missing vertex");
-    const auto tree_bytes=u32(header,32);require(tree_bytes>=16 && tree_bytes<=128*1024,"invalid collision tree size");
+    const auto tree_bytes=u32(header,32);
     const auto tree=read(disc,hit,cursor,tree_bytes);cursor+=tree_bytes;
     const auto leaves=u32(tree,0);require(leaves>1 && leaves<=8192 && 16+(leaves-1)*16+leaves*4==tree.size(),"unsupported collision tree layout");
     Data converted(tree.begin(),tree.begin()+16+(leaves-1)*16);
@@ -214,10 +222,10 @@ void collision(Disc& disc,const DiscEntry& hit,unsigned& cursor,Data& sector) {
     put(sector,0xA0,static_cast<unsigned>(converted.size()));put(sector,0xA4,b);put(sector,0xB0,b);
 }
 unsigned configuration(Bytes data) {
-    unsigned offset=0x160;
+    std::uint64_t offset=0x160;
     constexpr unsigned strides[]={16,20,36,44,36,60,36,272,68,336,176,32,44};
-    for(unsigned i=0;i<std::size(strides);++i) offset+=u32(data,0x104+i*4)*strides[i];
-    require(offset<=data.size() && 0x3E0<=data.size()-offset,"invalid race configuration extent");return offset;
+    for(unsigned i=0;i<std::size(strides);++i) offset+=std::uint64_t(u32(data,0x104+i*4))*strides[i];
+    require(offset<=data.size() && 0x3E0<=data.size()-offset,"invalid race configuration extent");return static_cast<unsigned>(offset);
 }
 struct Traffic {
     Data indices,distances,attributes,curves,blocks,spawns,transitions;
@@ -234,7 +242,7 @@ Traffic traffic_data(Bytes source,unsigned points,unsigned frames,Data& position
         const auto path=u32(source,record+4);
         require(path<source_paths,"traffic generator references a missing path");
         const auto descriptor=0x1B4+path*16,first=u32(source,descriptor+8),count=u32(source,descriptor+4);
-        require(count>=2 && first+count<=vertices,"traffic lane exceeds its source points");
+        require(count>=2 && first<=vertices && count<=vertices-first,"traffic lane exceeds its source points");
         unsigned previous=0,heavy=0;float gap=unsigned(source[record+10]);
         for(unsigned group=0;group<3;++group) {
             const auto threshold=unsigned(source[record+0x2E0+group*2]),kind=unsigned(source[record+0x2E1+group*2]);
@@ -252,6 +260,7 @@ Traffic traffic_data(Bytes source,unsigned points,unsigned frames,Data& position
     require(!lanes.empty() && lanes.size()<=320,"unsupported traffic lane count");
     for(const auto& lane:lanes) {
         const auto base=static_cast<unsigned>(positions.size()/16),curve=static_cast<unsigned>(result.curves.size());
+        require(base+lane.count*2<=65535 && result.attributes.size()/48+lane.count-1<=16000,"traffic exceeds native route capacity");
         result.curves.resize(curve+32);
         put(result.curves,curve,lane.count-1);put(result.curves,curve+4,0x20002U);
         put(result.curves,curve+8,static_cast<unsigned>(result.indices.size()/4));
@@ -284,7 +293,6 @@ Traffic traffic_data(Bytes source,unsigned points,unsigned frames,Data& position
             result.attributes[attr+42]=std::byte(std::clamp(unsigned(std::lround(speed/0.44704f)),1U,255U));
         }
     }
-    require(positions.size()/16<=65535 && result.attributes.size()/48<=16000,"traffic exceeds native route capacity");
     // Use the original B2 spatial activation system. Each block covers about
     // 150 m of lap progress and only retains lanes within its 350 m window.
     struct Range {unsigned lane,begin,end;};
@@ -346,7 +354,7 @@ Cameras camera_data(Disc& source,Disc& target) {
         u32(original,0x40)==1 && u32(original,0x44)==438 && u32(original,0x48)==0,
         "unsupported Interstate replay camera data");
     const auto first=0x1B4+u32(original,0x40)*16+u32(original,0x44)*40;
-    require(first+47*44<=original.size(),"replay cameras exceed the source file");
+    require(first+47*44+438*80<=original.size(),"replay cameras exceed the source file");
     Cameras result;
     result.records=Data(original.begin()+first,original.begin()+first+47*44);
     unsigned initial=0;while(initial<47 && !(std::to_integer<unsigned>(result.records[initial*44+26])&0x80)) ++initial;
@@ -457,7 +465,16 @@ Data race_data(Disc& source,Disc& target,float& length,Bytes cameras) {
         u32(original,0x70)+0x74==original.size(),"unsupported Interstate race data");
     const auto paths=u32(original,0x40),vertices=u32(original,0x44),source_count=u32(original,0x6C);
     require(paths<=128 && vertices<=65535 && source_count>=3 && source_count<=4096,"invalid route dimensions");
-    const auto points=0x1B4+paths*16,frames=static_cast<unsigned>(original.size())-source_count*80;
+    const auto points=0x1B4+paths*16,triggers=points+vertices*40;
+    require(u32(original,0x48)==32 && triggers+32*920+u32(original,0x4C)*2396ULL+source_count*80<=original.size(),
+        "invalid Interstate route, trigger or traffic extent");
+    const auto frames=static_cast<unsigned>(original.size())-source_count*80;
+    for(unsigned i=0;i<paths;++i) {
+        const auto descriptor=0x1B4+i*16,type=u32(original,descriptor);
+        if(type!=1 && type!=2) continue;
+        const auto first=u32(original,descriptor+8);
+        require(first<=vertices && u32(original,descriptor+4)<=vertices-first,"route path exceeds its source points");
+    }
     // B1 repeats the starting point at the end; B2 closes the index array.
     const auto count=source_count-1;
     require(!std::memcmp(original.data()+frames,original.data()+frames+count*80,12),"lap route is not closed");
@@ -468,6 +485,7 @@ Data race_data(Disc& source,Disc& target,float& length,Bytes cameras) {
     }
     require(spine<vertices && source_count<=vertices-spine,"missing lap route");
     const auto example=target.find("tracks/forward/fwyl/fwyl1_01.bgd");auto prototype=read(target,example,0,example.size);
+    require(prototype.size()>=0x53EA0,"truncated race parameter template");
     const auto setup=configuration(prototype);Data result(0x160);
     std::memcpy(result.data(),prototype.data(),0x104);
     for(unsigned player=0;player<4;++player) {
@@ -544,8 +562,6 @@ Data race_data(Disc& source,Disc& target,float& length,Bytes cameras) {
     for(const auto* bytes:{&traffic.indices,&traffic.distances,&traffic.attributes,&traffic.curves}) result.insert(result.end(),bytes->begin(),bytes->end());
     // B1 stores checkpoint planes and per-lap times together in its 920-byte
     // triggers. B2 separates them into 68-byte planes and 272-byte events.
-    const auto triggers=points+vertices*40;
-    require(u32(original,0x48)==32 && triggers+32*920<=original.size(),"invalid Interstate triggers");
     unsigned prototype_events=0x160;constexpr unsigned strides[]={16,20,36,44,36,60,36};
     for(unsigned i=0;i<std::size(strides);++i) prototype_events+=u32(prototype,0x104+i*4)*strides[i];
     const auto prototype_gates=prototype_events+u32(prototype,0x120)*272;
@@ -606,7 +622,7 @@ std::string import_interstate(const std::filesystem::path& burnout,const std::fi
     require(target.executable()!=nullptr,"the Burnout 2 disc does not match a supported USA or European release");
     const auto world=source.find("tracks/usa2/usa2.xbw"),hit=source.find("tracks/usa2/usa2.hit");
     const auto header=read(source,world,0,72);const auto count=u32(header,0),source_names=u32(header,24);auto names=source_names;
-    require(count==59 && names==74 && u32(header,20)==count*300+u32(header,12)*88,"unsupported Interstate world layout");
+    require(count==59 && names==74 && u32(header,20)==count*300+u32(header,12)*88ULL && u32(header,20)<=u32(header,4),"unsupported Interstate world layout");
     const auto metadata=read(source,world,72+names*16,u32(header,4));
     const auto materials=read(source,world,72,names*16);
     auto dictionary=textures(source,source.find("tracks/usa2/usa2.dic"));
@@ -621,13 +637,13 @@ std::string import_interstate(const std::filesystem::path& burnout,const std::fi
     std::vector<Section> sections(count);std::map<unsigned,Prop> props;
     unsigned vertex_bytes=0,index_count=0,mesh_count=0,instances=0;
     const auto add_mesh=[&](Section& section,unsigned mesh) {
-        require(mesh+40<=metadata.size(),"mesh exceeds source metadata");
+        require(mesh+40ULL<=metadata.size(),"mesh exceeds source metadata");
         const auto material=u32(metadata,mesh+20),indices=u32(metadata,mesh+12),indices_at=u32(metadata,mesh+16);
-        require(material<names && indices>=3 && indices<=32768 && indices_at+indices*2<=metadata.size(),"invalid world mesh");
+        require(material<names && indices>=3 && indices<=32768 && indices_at+indices*2ULL<=metadata.size(),"invalid world mesh");
         unsigned vertices=0;for(unsigned k=0;k<indices;++k) vertices=std::max(vertices,unsigned(u16(metadata,indices_at+k*2))+1);
         const auto extended=u32(metadata,mesh+36);require(extended<=1,"unsupported world vertex layout");
         const auto stride=extended?36U:24U;
-        const auto raw=read(source,world,72+names*16+u32(header,4)+u32(metadata,mesh+4),vertices*stride);
+        const auto raw=read(source,world,72ULL+names*16+u32(header,4)+u32(metadata,mesh+4),vertices*stride);
         auto& output=section.meshes[material];const auto base=static_cast<unsigned>(output.vertices.size()/24);
         require(base+vertices<=65535,"merged world mesh exceeds 16-bit indices");
         if(!output.indices.empty()) {
@@ -648,7 +664,8 @@ std::string import_interstate(const std::filesystem::path& burnout,const std::fi
         vertex_bytes+=vertices*24;index_count+=indices;++mesh_count;
     };
     for(unsigned i=0;i<count;++i) {
-        const auto offset=i*300;const auto meshes=u32(metadata,offset+0x118)+u32(metadata,offset+0x11C),first=u32(metadata,offset+0x124);
+        const auto offset=i*300;const auto first=u32(metadata,offset+0x124);
+        const auto meshes=std::uint64_t(u32(metadata,offset+0x118))+u32(metadata,offset+0x11C);
         require(meshes<=80 && first>=u32(header,20) && first+meshes*40<=metadata.size(),"invalid world mesh list");
         auto& section=sections[i];section.bounds=Data(128);
         std::memcpy(section.bounds.data(),metadata.data()+offset+0x98,64);
@@ -666,7 +683,7 @@ std::string import_interstate(const std::filesystem::path& burnout,const std::fi
             add_mesh(section,mesh);
         }
         const auto prop_count=u32(metadata,offset+0x120),props_at=u32(metadata,offset+0x128);
-        require(prop_count<=64 && props_at+prop_count*88<=metadata.size(),"invalid world instances");
+        require(prop_count<=64 && props_at+prop_count*88ULL<=metadata.size(),"invalid world instances");
         for(unsigned j=0;j<prop_count;++j) {
             const auto instance=props_at+j*88,mesh=u32(metadata,instance);
             if(!props.contains(mesh)) {
@@ -744,16 +761,17 @@ std::string import_interstate(const std::filesystem::path& burnout,const std::fi
     require(u32(read(source,hit,0,4),0)==count,"world and collision section counts differ");
     for(unsigned i=0;i<count;++i) {
         collision_offsets[i]=hit_cursor;const auto h=read(source,hit,hit_cursor,48);
-        hit_cursor+=48+(u32(h,0)+u32(h,16))*16+u32(h,0)*u32(h,8)+u32(h,16)*u32(h,24)+u32(h,32);
+        hit_cursor+=48+collision_size(h)+u32(h,32);
         require(hit_cursor<=hit.size,"collision section exceeds source file");
     }
     require(hit_cursor==hit.size,"unread collision data");
     // Append imported tables in the unused fixed master allocation.
     const auto master_entry=target.find("trackpss/forward/fwyl.pss");
     auto master=read(target,master_entry,0,master_entry.size);
-    require(u32(master,0)==0xB2300008 && u32(master,4)==142 && u32(master,16)==146,"unexpected Burnout 2 master template");
+    require(master.size()>=0x64000 && u32(master,0)==0xB2300008 && u32(master,4)==142 && u32(master,16)==146,"unexpected Burnout 2 master template");
     require(std::ranges::all_of(Bytes(master).subspan(0x50000,0x14000),[](auto byte){return byte==std::byte{};}),"master extension overlaps existing data");
     const auto old_materials=u32(master,12)-master_base,old_textures=u32(master,20)-master_base;
+    require(old_materials+142*52ULL<=master.size() && old_textures+146*4ULL<=master.size(),"master tables exceed the template");
     require(u32(master,old_materials+2*52+16)==0x80000000U && u32(master,old_materials+19*52+16)==0x20000000U &&
         u32(master,old_materials+117*52+16)==0x40000U,
         "unexpected textured world or instance material class");

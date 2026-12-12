@@ -9,7 +9,7 @@ find_package(PNG REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(B2_VKD3D REQUIRED IMPORTED_TARGET b2-vkd3d-shader>=2.1)
+pkg_check_modules(B2_VKD3D REQUIRED IMPORTED_TARGET b2-vkd3d-shader>=2.2)
 set(b2_shader_compiler_inputs ${B2_VKD3D_LINK_LIBRARIES} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkd3d-copy-propagation.patch")
 set(B2_DXMT_LLVM "" CACHE PATH "Official LLVM 15.0.7 native package used by DXMT")
 find_package(LLVM 15 REQUIRED CONFIG PATHS "${B2_DXMT_LLVM}/lib/cmake/llvm" NO_DEFAULT_PATH)
@@ -21,14 +21,10 @@ foreach(option IN ITEMS SDL_STATIC SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_I
 endforeach()
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_METAL ON CACHE BOOL "" FORCE)
-FetchContent_Declare(sdl3
-    URL https://github.com/libsdl-org/SDL/archive/829a65d769d935c4852f8159e964312c0957260a.tar.gz
-    URL_HASH SHA256=48E15CF1A6928453D77AFA955D1FDFBBCA9169E2BC3D76D111ACB9B8BB076D66
-    DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 FetchContent_MakeAvailable(sdl3)
 FetchContent_Declare(dxmt
     GIT_REPOSITORY https://github.com/3Shain/dxmt.git
-    GIT_TAG 9839e55f98d4aca103957ee4132d6395a325a9ed
+    GIT_TAG ca4f7fb1865e8b5bf4e09026ed1763898b2e6709
     GIT_SUBMODULES include/native/directx)
 FetchContent_MakeAvailable(dxmt)
 include(cmake/dxmt.cmake)

@@ -2,16 +2,16 @@
 # compatible system tools. No package manager or global PATH edit is required.
 $windowsPackages = @{
     cmake = @{
-        Name='CMake'; Directory='cmake-4.4.5'; File='cmake-4.4.5-windows-x86_64.zip'; Size=54412232L
-        Url='https://github.com/Kitware/CMake/releases/download/v4.4.5/cmake-4.4.5-windows-x86_64.zip'
-        Hash='326c826486d46a23cf9d5a1c9ee3a567d427bdd02c4a34071937a2a675cff004'
-        Folder='cmake-4.4.5-windows-x86_64'; Program='bin\cmake.exe'; Version='4.4.5'; Companions=@()
+        Name='CMake'; Directory='cmake-4.5.1'; File='cmake-4.5.1-windows-x86_64.zip'; Size=56581138L
+        Url='https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip'
+        Hash='bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c'
+        Folder='cmake-4.5.1-windows-x86_64'; Program='bin\cmake.exe'; Version='4.5.1'; Companions=@()
     }
     git = @{
-        Name='Git'; Directory='mingit-2.56.0.4'; File='MinGit-2.56.0.4-64-bit.zip'; Size=39846926L
-        Url='https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-64-bit.zip'
-        Hash='e3bf78351fe777fba47ddee5950082f8a98bb0f02604fdc7ba3ee2cb68ffa877'
-        Folder=''; Program='cmd\git.exe'; Version='2.56.0'; Companions=@()
+        Name='Git'; Directory='mingit-2.56.1.2'; File='MinGit-2.56.1.2-64-bit.zip'; Size=52686313L
+        Url='https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip'
+        Hash='e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
+        Folder=''; Program='cmd\git.exe'; Version='2.56.1'; Companions=@()
     }
     ninja = @{
         Name='Ninja'; Directory='ninja-1.13.2'; File='ninja-1.13.2.zip'; Size=291570L
@@ -20,10 +20,10 @@ $windowsPackages = @{
         Folder=''; Program='ninja.exe'; Version='1.13.2'; Companions=@()
     }
     llvm = @{
-        Name='LLVM'; Directory='llvm-22.1.8'; File='llvm-22.1.8-windows-x64.tar.xz'; Size=862053924L
-        Url='https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang%2Bllvm-22.1.8-x86_64-pc-windows-msvc.tar.xz'
-        Hash='d96c2cc1736f4eb7fa43cb9bbdf56d93551a9ae0a9aadb9c99c3c3b2b712a234'
-        Folder='clang+llvm-22.1.8-x86_64-pc-windows-msvc'; Program='bin\clang-cl.exe'; Version='22.1.8'; Companions=@('lld-link.exe', 'llvm-lib.exe')
+        Name='LLVM'; Directory='llvm-23.1.7'; File='llvm-23.1.7-windows-x64.tar.xz'; Size=901266728L
+        Url='https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-x86_64-pc-windows-msvc.tar.xz'
+        Hash='3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0'
+        Folder='clang+llvm-23.1.7-x86_64-pc-windows-msvc'; Program='bin\clang-cl.exe'; Version='23.1.7'; Companions=@('lld-link.exe', 'llvm-lib.exe')
     }
     vswhere = @{
         Name='Microsoft build-tool detection'; File='vswhere-3.1.7.exe'; Size=469456L
@@ -31,9 +31,9 @@ $windowsPackages = @{
         Hash='c54f3b7c9164ea9a0db8641e81ecdda80c2664ef5a47c4191406f848cc07c662'
     }
     visualstudio = @{
-        Name='Microsoft C++ Build Tools'; File='vs-buildtools-18.exe'; Size=5689008L
-        Url='https://download.visualstudio.microsoft.com/download/pr/9a3f23c2-cc94-49a0-88c0-f9f19f2ac9df/f1d6aa62ea7c6339fde1cfb4fdea891587bd27238d6f7e387301f0fb66f9068a/vs_BuildTools.exe'
-        Hash='f1d6aa62ea7c6339fde1cfb4fdea891587bd27238d6f7e387301f0fb66f9068a'
+        Name='Microsoft C++ Build Tools'; File='vs-buildtools-18.exe'; Size=6029016L
+        Url='https://download.visualstudio.microsoft.com/download/pr/a8fa9394-7596-49c5-908a-a6fb08c46678/ef7d69668e9311cc48c2e53cc945bfef00a257a2d496d512adb000be9ba2d327/vs_BuildTools.exe'
+        Hash='ef7d69668e9311cc48c2e53cc945bfef00a257a2d496d512adb000be9ba2d327'
     }
 }
 

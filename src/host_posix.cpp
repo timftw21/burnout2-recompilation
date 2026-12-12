@@ -103,8 +103,11 @@ std::mutex files_mutex;
 std::vector<Handle*> files;
 Handle& handle(HANDLE value) {return *static_cast<Handle*>(value);}
 constexpr std::int64_t epoch=11644473600LL;
+std::uint64_t file_ticks(timespec value) {
+    return std::uint64_t(value.tv_sec+epoch)*10000000+value.tv_nsec/100;
+}
 FILETIME timestamp(timespec value) {
-    const auto ticks=std::uint64_t(value.tv_sec+epoch)*10000000+value.tv_nsec/100;
+    const auto ticks=file_ticks(value);
     return {DWORD(ticks),DWORD(ticks>>32)};
 }
 timespec timestamp(LARGE_INTEGER value) {
@@ -115,30 +118,40 @@ DWORD attributes(const struct stat& value) {
         (S_ISLNK(value.st_mode)?FILE_ATTRIBUTE_REPARSE_POINT:0)|((value.st_mode&0222)?0:FILE_ATTRIBUTE_READONLY);
     return flags?flags:FILE_ATTRIBUTE_NORMAL;
 }
-FILETIME creation_time(int fd,const char* path,const struct stat& status) {
+#ifdef __APPLE__
+constexpr auto creation_key="b2.creation_time",change_key="b2.change_time";
+#else
+constexpr auto creation_key="user.b2.creation_time",change_key="user.b2.change_time";
+#endif
+std::uint64_t saved_time(int fd,const char* path,const char* key) {
     std::uint64_t saved=0;
 #ifdef __APPLE__
-    const auto size=fd>=0?fgetxattr(fd,"b2.creation_time",&saved,sizeof(saved),0,0):getxattr(path,"b2.creation_time",&saved,sizeof(saved),0,0);
-    if(size==sizeof(saved)) return {DWORD(saved),DWORD(saved>>32)};
-    return timestamp(status.st_birthtimespec);
+    const auto size=fd>=0?fgetxattr(fd,key,&saved,sizeof(saved),0,0):getxattr(path,key,&saved,sizeof(saved),0,XATTR_NOFOLLOW);
 #else
-    const auto size=fd>=0?fgetxattr(fd,"user.b2.creation_time",&saved,sizeof(saved)):getxattr(path,"user.b2.creation_time",&saved,sizeof(saved));
-    if(size==sizeof(saved)) return {DWORD(saved),DWORD(saved>>32)};
+    const auto size=fd>=0?fgetxattr(fd,key,&saved,sizeof(saved)):lgetxattr(path,key,&saved,sizeof(saved));
+#endif
+    return size==sizeof(saved)?saved:0;
+}
+std::uint64_t creation_time(int fd,const char* path,const struct stat& status) {
+    if(const auto saved=saved_time(fd,path,creation_key)) return saved;
+#ifdef __APPLE__
+    return file_ticks(status.st_birthtimespec);
+#else
     struct statx value{};
     if(!statx(fd>=0?fd:AT_FDCWD,fd>=0?"":path,fd>=0?AT_EMPTY_PATH:AT_SYMLINK_NOFOLLOW,STATX_BTIME,&value) && (value.stx_mask&STATX_BTIME))
-        return timestamp(timespec{value.stx_btime.tv_sec,value.stx_btime.tv_nsec});
-    return timestamp(status.st_ctim);
+        return file_ticks(timespec{value.stx_btime.tv_sec,value.stx_btime.tv_nsec});
+    return file_ticks(status.st_ctim);
 #endif
 }
 int set_file_times(int fd,const FILE_BASIC_INFO& value) {
     // futimens only sets access and modification times. Keep explicit Xbox
     // creation and change times on the file across close and reopen.
 #ifdef __APPLE__
-    if(value.CreationTime.QuadPart>0 && fsetxattr(fd,"b2.creation_time",&value.CreationTime.QuadPart,8,0,0)) return -1;
-    if(value.ChangeTime.QuadPart>0 && fsetxattr(fd,"b2.change_time",&value.ChangeTime.QuadPart,8,0,0)) return -1;
+    if(value.CreationTime.QuadPart>0 && fsetxattr(fd,creation_key,&value.CreationTime.QuadPart,8,0,0)) return -1;
+    if(value.ChangeTime.QuadPart>0 && fsetxattr(fd,change_key,&value.ChangeTime.QuadPart,8,0,0)) return -1;
 #else
-    if(value.CreationTime.QuadPart>0 && fsetxattr(fd,"user.b2.creation_time",&value.CreationTime.QuadPart,8,0)) return -1;
-    if(value.ChangeTime.QuadPart>0 && fsetxattr(fd,"user.b2.change_time",&value.ChangeTime.QuadPart,8,0)) return -1;
+    if(value.CreationTime.QuadPart>0 && fsetxattr(fd,creation_key,&value.CreationTime.QuadPart,8,0)) return -1;
+    if(value.ChangeTime.QuadPart>0 && fsetxattr(fd,change_key,&value.ChangeTime.QuadPart,8,0)) return -1;
 #endif
     if(value.LastAccessTime.QuadPart<=0 && value.LastWriteTime.QuadPart<=0) return 0;
     std::array<timespec,2> times{{{0,UTIME_OMIT},{0,UTIME_OMIT}}};
@@ -243,17 +256,19 @@ DWORD GetFileAttributesW(const char* path) {
     std::lock_guard lock(files_mutex);
     struct stat value{};if(lstat(path,&value)) {failed();return INVALID_FILE_ATTRIBUTES;}return attributes(value);
 }
-BOOL GetFileAttributesExW(const char* path,DWORD,WIN32_FILE_ATTRIBUTE_DATA* output) {
+bool file_metadata(const std::filesystem::path& path,FileMetadata& output,HANDLE file) {
     std::lock_guard lock(files_mutex);
-    struct stat value{};if(lstat(path,&value)) return failed();
-    *output={attributes(value),creation_time(-1,path,value),timestamp(value.st_atim),timestamp(value.st_mtim),DWORD(std::uint64_t(value.st_size)>>32),DWORD(value.st_size)};return TRUE;
+    const int fd=file==INVALID_HANDLE_VALUE?-1:handle(file).fd;
+    struct stat value{};if(fd<0?lstat(path.c_str(),&value):fstat(fd,&value)) return failed();
+    const auto changed=saved_time(fd,path.c_str(),change_key);
+    output={creation_time(fd,path.c_str(),value),file_ticks(value.st_atim),file_ticks(value.st_mtim),
+        changed?changed:file_ticks(value.st_ctim),S_ISDIR(value.st_mode)?0:std::uint64_t(value.st_size),attributes(value)};
+    return true;
 }
 BOOL CreateDirectoryW(const char* path,void*) {return mkdir(path,0777)?failed():TRUE;}
-BOOL GetFileInformationByHandle(HANDLE file,BY_HANDLE_FILE_INFORMATION* output) {
-    std::lock_guard lock(files_mutex);
+bool file_id(HANDLE file,std::uint64_t& id) {
     struct stat value{};if(fstat(handle(file).fd,&value)) return failed();
-    *output={attributes(value),creation_time(handle(file).fd,nullptr,value),timestamp(value.st_atim),timestamp(value.st_mtim),DWORD(value.st_dev),
-        DWORD(std::uint64_t(value.st_size)>>32),DWORD(value.st_size),DWORD(value.st_nlink),DWORD(std::uint64_t(value.st_ino)>>32),DWORD(value.st_ino)};return TRUE;
+    id=value.st_ino;return true;
 }
 BOOL GetFileSizeEx(HANDLE file,LARGE_INTEGER* output) {
     struct stat value{};if(fstat(handle(file).fd,&value)) return failed();output->QuadPart=value.st_size;return TRUE;
@@ -336,12 +351,12 @@ BOOL transfer(HANDLE file,void* buffer,DWORD count,DWORD* transferred,OVERLAPPED
 BOOL ReadFile(HANDLE file,void* buffer,DWORD count,DWORD* transferred,OVERLAPPED* overlap) {return transfer(file,buffer,count,transferred,overlap,false);}
 BOOL WriteFile(HANDLE file,const void* buffer,DWORD count,DWORD* transferred,OVERLAPPED* overlap) {return transfer(file,const_cast<void*>(buffer),count,transferred,overlap,true);}
 BOOL GetOverlappedResult(HANDLE,OVERLAPPED* overlap,DWORD* transferred,BOOL wait) {
+    if(!overlap->submitted) {last_error=ERROR_NOT_FOUND;return FALSE;}
     int error;
     while((error=aio_error(&overlap->io))==EINPROGRESS) {
         if(!wait) return failed(error);
         const aiocb* list[]={&overlap->io};if(aio_suspend(list,1,nullptr) && errno!=EINTR) return failed();
     }
-    if(!overlap->submitted) {last_error=ERROR_NOT_FOUND;return FALSE;}
     const auto result=aio_return(&overlap->io);overlap->submitted=false;
     if(error) return failed(error);if(result<0) return failed();*transferred=DWORD(result);return TRUE;
 }
@@ -358,7 +373,7 @@ BOOL FileTimeToSystemTime(const FILETIME* input,SYSTEMTIME* output) {
     *output={WORD(value.tm_year+1900),WORD(value.tm_mon+1),WORD(value.tm_wday),WORD(value.tm_mday),WORD(value.tm_hour),WORD(value.tm_min),WORD(value.tm_sec),WORD(ticks%10000000/10000)};return TRUE;
 }
 BOOL SystemTimeToFileTime(const SYSTEMTIME* input,FILETIME* output) {
-    if(input->wYear<1601 || input->wMonth<1 || input->wMonth>12 || input->wDay<1 || input->wDay>31 || input->wHour>23 || input->wMinute>59 || input->wSecond>59 || input->wMilliseconds>999) return FALSE;
+    if(input->wYear<1601 || input->wYear>30827 || input->wMonth<1 || input->wMonth>12 || input->wDay<1 || input->wDay>31 || input->wHour>23 || input->wMinute>59 || input->wSecond>59 || input->wMilliseconds>999) return FALSE;
     tm value{};value.tm_year=input->wYear-1900;value.tm_mon=input->wMonth-1;value.tm_mday=input->wDay;
     value.tm_hour=input->wHour;value.tm_min=input->wMinute;value.tm_sec=input->wSecond;
     const auto seconds=timegm(&value);

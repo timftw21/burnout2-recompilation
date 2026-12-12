@@ -11,6 +11,29 @@
 #include <format>
 #include <climits>
 namespace b2 {
+bool file_metadata(const std::filesystem::path& path,FileMetadata& output,HANDLE file) {
+    const bool by_name=file==INVALID_HANDLE_VALUE;
+    if(by_name) {
+        file=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+            nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if(file==INVALID_HANDLE_VALUE) return false;
+    }
+    FILE_BASIC_INFO info{};LARGE_INTEGER size{};
+    const bool ok=GetFileInformationByHandleEx(file,FileBasicInfo,&info,sizeof(info)) &&
+        ((info.FileAttributes&FILE_ATTRIBUTE_DIRECTORY) || GetFileSizeEx(file,&size));
+    if(by_name) {
+        const auto error=GetLastError();CloseHandle(file);if(!ok) SetLastError(error);
+    }
+    if(!ok) return false;
+    output={std::uint64_t(info.CreationTime.QuadPart),std::uint64_t(info.LastAccessTime.QuadPart),
+        std::uint64_t(info.LastWriteTime.QuadPart),std::uint64_t(info.ChangeTime.QuadPart),std::uint64_t(size.QuadPart),info.FileAttributes};
+    return true;
+}
+bool file_id(HANDLE file,std::uint64_t& id) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(file,&info)) return false;
+    id=(std::uint64_t(info.nFileIndexHigh)<<32)|info.nFileIndexLow;return true;
+}
 std::string cpu_name() {
     std::array<char,49> brand{};int info[4];__cpuid(info,0x80000000);
     if(unsigned(info[0])>=0x80000004) for(unsigned i=0;i<3;++i) {__cpuid(info,0x80000002+i);std::memcpy(brand.data()+i*16,info,16);}

@@ -58,7 +58,7 @@ Fedora through dnf and Arch through pacman. It installs only missing packages,
 including FFmpeg and the disc picker. When a launcher starts setup without a
 terminal, it asks for the password through the desktop's polkit dialog, or a
 zenity/kdialog prompt for sudo when pkexec is unavailable. An older system
-CMake is supplemented by the hash-verified official CMake 4.4.4 binary under
+CMake is supplemented by the hash-verified official CMake 4.5.1 binary under
 build/deps/cmake-linux.
 It does not change the system's default compiler or CMake installation.
 Other distributions can use the manual build steps below.
@@ -90,7 +90,7 @@ directory or on a Linux-formatted microSD card, then open Install.desktop.
 SteamOS automatically uses the Steam Deck setup. To select it on another Linux
 system, run bash Install.sh --steamdeck '/path/to/Burnout 2.xiso.iso'.
 
-Setup installs the Freedesktop 25.08 runtime, SDK and LLVM 20 extension through
+Setup installs the Freedesktop 26.08 runtime, SDK and LLVM 23 extension through
 Flatpak --user. It never runs sudo, pacman or steamos-readonly. Build tools,
 headers and libraries stay in your user account; SteamOS remains read-only.
 The first setup downloads several GB and builds with two compiler jobs to limit
@@ -136,7 +136,7 @@ timestamps. The application shortcut and automatic Play.sh launcher also passed.
 Linux x86-64
 
 Use a glibc-based distribution, Clang 19 or newer, LLD, Ninja, Git, CMake 4.2
-or newer and a Vulkan 1.4 driver compatible with DXVK 3.1.1 (RADV 25.0+,
+or newer and a Vulkan 1.4 driver compatible with DXVK 3.2.1 (RADV 25.0+,
 Nvidia 575.51.02+, or ANV/NVK 25.1+). On Ubuntu 24.04
 the native dependencies are:
 
@@ -148,13 +148,13 @@ Run this from the extracted source directory:
 
 bash Build.sh '/path/to/Burnout 2 - Point of Impact (USA).xiso.iso'
 
-The builder fetches pinned SDL3 and DXVK Native, builds vkd3d-shader 2.1 with
+The builder fetches pinned SDL3 and DXVK Native, builds vkd3d-shader 2.2 with
 the included shader bitcast fix, verifies the original executable, and compiles
 the native game. Unchanged builds reuse the local compiler.
-DXVK Native 3.1.1 is built with upstream swapchain resize fix 3dbf33cb, which
-corrects blurred Wayland presentation. The cached Muon 0.7.0 build tool is
-bootstrapped from C; the display-name table generator uses Perl. Python and
-Wine are not used. FFmpeg is optional and needed only to import custom music.
+DXVK Native 3.2.1 includes the swapchain resize fix for blurred Wayland
+presentation. The builder compiles Muon 0.7.1 from C and generates the display
+name table with Perl. The build requires neither Python nor Wine. FFmpeg is
+optional and needed only to import custom music.
 Launch build/linux/Release/b2. The settings window uses native SDL file dialogs;
 install an XDG desktop portal on Wayland if the desktop does not provide one.
 Settings use the desktop sans-serif fonts through Fontconfig, with a scalable
@@ -571,7 +571,7 @@ booting the game (use a fresh diagnostic output directory):
 & .\build\windows\Release\b2-tool.exe inspect-scripts 'Burnout 2\Burnout 2 - Point of Impact (USA).xiso.iso' build/windows/Release/mods modding-test
 & .\build\windows\Release\b2-tool.exe check-scripting build/checks/scripting
 
-Lua 5.4.9 is pinned and built as a small static library; no separate Lua program
+Lua 5.5.1 is pinned and built as a small static library; no separate Lua program
 or Python is required. Its license is included in THIRD_PARTY_NOTICES.txt.
 
 Game file mods
@@ -744,8 +744,6 @@ Incomplete batches exit 3. Without --allow-partial they publish only the report.
 CPU, loader and original startup
 
 & .\build\windows\Release\b2.exe --check-cpu data/local/default.xbe
-& .\build\windows\Release\b2.exe --check-prediction data/local/default.xbe build/checks/prediction
-& .\build\windows\Release\b2.exe --check-prediction data/local/default.xbe 'Burnout 2\Burnout 2 - Point of Impact (USA).xiso.iso' build/checks/prediction-race
 & .\build\windows\Release\b2.exe --check-audio
 & .\build\windows\Release\b2.exe --check-audio data/local/b2distfx.bin build/checks/audio-capture
 & .\build\windows\Release\b2.exe --check-spatial data/local/default.xbe
@@ -756,15 +754,6 @@ CPU, loader and original startup
 & .\build\windows\Release\b2.exe --bench-cpu
 & .\build\windows\Release\b2-tool.exe check-image data/local/default.xbe
 & .\build\windows\Release\b2.exe --check-boot data/local/default.xbe 1000000 --disc 'Burnout 2\Burnout 2 - Point of Impact (USA).xiso.iso'
-
-Prediction checks require a fresh output directory and write report.json without
-booting, rendering, audio playback or network access. Without ISO they verify two
-isolated original physics bodies and bounded restore/replay. With ISO they load
-original road, traffic, two human cars and sound resources, using two virtual
-controllers and the original race update. Reports identify initialization failures
-and the remaining restoration/prediction work. Exit 3 means the online feasibility
-gate is incomplete, even when its component checks pass. See research/online-state.txt;
-these checks do not establish online racing or game FPS.
 
 CPU checks use native instruction references, original helpers, memory overlap
 and alignment, floating state, TLS and fixed dispatch. Direct native calls retain
@@ -1436,8 +1425,8 @@ Use -DB2_AVX2=OFF to restore the portable x64 target.
 Low-overhead game-frame benchmarking
 
 Timed control scripts also accept benchmark 1 and benchmark 0. These record one
-existing SDL timestamp at each original game flip, with an 8192-frame reserved
-buffer and an automatic 30-second limit. They do not enable detailed per-call
+existing SDL timestamp at each original game flip. The buffer holds 30,001
+timestamps and recording stops after 30 seconds. This mode skips detailed per-call
 CPU/GPU tracing. Use the same scene and controller events when comparing builds.
 F9 and performance 1/0 retain the detailed diagnostic and are exclusive with a
 frame-only benchmark. Reports go to build/captures/benchmark-*/benchmark.json,
