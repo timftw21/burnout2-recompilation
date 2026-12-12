@@ -162,9 +162,9 @@ leave the compatibility-tool override off. Steam Deck support is experimental.
 
 You need macOS 15 Sequoia or newer and a Mac with a Metal 3 GPU.
 
-1. Download [Burnout2-macOS-AppleSilicon.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-AppleSilicon.dmg)
-   for M-series Macs, or [Burnout2-macOS-Intel.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-Intel.dmg)
-   for Intel Macs.
+1. On an M-series Mac, download [Burnout2-macOS-AppleSilicon.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-AppleSilicon.dmg).
+   On an Intel Mac, use the [1.16.0 Intel DMG](https://github.com/timftw21/burnout2-recompilation/releases/download/v1.16.0/Burnout2-macOS-Intel.dmg)
+   or [build 1.17.0 from source](BUILDING.txt).
 2. Open it and drag **Burnout 2 Recompilation** to **Applications**.
 3. Open the app. The app is not notarized by Apple, so macOS blocks the first
    launch: open **System Settings → Privacy & Security**, click **Open Anyway**
