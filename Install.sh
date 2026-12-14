@@ -165,7 +165,11 @@ prepare_macos() {
         if [[ ${CI:-} == true ]]; then NONINTERACTIVE=1 /bin/bash "$brew_installer"; else /bin/bash "$brew_installer"; fi
     fi
     export PATH="$brew_prefix/bin:$PATH"
-    brew install cmake ninja make pkgconf openssl@3 libpng jpeg-turbo spirv-headers vulkan-headers vulkan-loader bison flex perl ffmpeg
+    local packages=(ninja make pkgconf openssl@3 libpng jpeg-turbo spirv-headers vulkan-headers vulkan-loader bison flex perl)
+    if ! version_at_least "$(cmake --version 2>/dev/null | awk 'NR==1 {print $3}')" 4.2; then packages+=(cmake); fi
+    # Only custom music import uses FFmpeg. Building and packaging the game do not need it.
+    if [[ $mode == install ]]; then packages+=(ffmpeg); fi
+    brew install "${packages[@]}"
     if [[ $(uname -m) == arm64 ]]; then brew install mpfr gmp; fi
     local perl_prefix
     perl_prefix=$(brew --prefix perl)

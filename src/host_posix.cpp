@@ -80,6 +80,7 @@ DWORD error_code(int value) {
     case EACCES:case EPERM:case ELOOP:case EISDIR:return ERROR_ACCESS_DENIED;case EEXIST:return ERROR_ALREADY_EXISTS;
     case ENOSPC:case EDQUOT:return ERROR_DISK_FULL;case EINVAL:case EOVERFLOW:return ERROR_INVALID_PARAMETER;
     case ENOTEMPTY:return ERROR_DIR_NOT_EMPTY;case EROFS:return ERROR_WRITE_PROTECT;
+    case EOPNOTSUPP:case ENOSYS:return ERROR_NOT_SUPPORTED;
     case ENOMEM:return ERROR_NOT_ENOUGH_MEMORY;case ECANCELED:return ERROR_OPERATION_ABORTED;
     case EINPROGRESS:return ERROR_IO_INCOMPLETE;default:return 31; // ERROR_GEN_FAILURE; reported by the guest service boundary.
     }

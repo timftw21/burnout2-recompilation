@@ -38,7 +38,7 @@ namespace {
 constexpr std::uint32_t success=0,invalid_handle=0xC0000008,invalid_parameter=0xC000000D,
     no_memory=0xC0000017,conflicting_addresses=0xC0000018,timeout=0x102,
     name_not_found=0xC0000034,access_denied=0xC0000022,write_protected=0xC00000A2,
-    buffer_too_small=0xC0000023,no_media=0xC0000013,end_of_file=0xC0000011;
+    buffer_too_small=0xC0000023,no_media=0xC0000013,end_of_file=0xC0000011,not_supported=0xC00000BB;
 constexpr std::uint32_t page=4096,dma_window=0x1000000,kernel_base=0x80010000,return_sentinel=0xFFFFFFF0;
 constexpr std::uint32_t memory_nozero=0x800000; // Xbox MEM_NOZERO, used by its heap allocator.
 std::uint32_t align_up(std::uint32_t value,std::uint32_t alignment) {
@@ -73,9 +73,26 @@ std::uint32_t file_error(DWORD error) {
     case ERROR_INVALID_PARAMETER:case ERROR_INVALID_NAME:return invalid_parameter;
     case ERROR_DIR_NOT_EMPTY:return 0xC0000101;case ERROR_HANDLE_EOF:return end_of_file;
     case ERROR_WRITE_PROTECT:return write_protected;case ERROR_NOT_ENOUGH_MEMORY:return no_memory;
+    case ERROR_INVALID_FUNCTION:case ERROR_NOT_SUPPORTED:case ERROR_CALL_NOT_IMPLEMENTED:return not_supported;
     case ERROR_OPERATION_ABORTED:return 0xC0000120;
     default:throw std::runtime_error(std::format("Unmapped native file error {}",error));
     }
+}
+std::uint32_t set_file_size(HANDLE file,LONGLONG size,bool allocation) {
+    if(allocation) {
+        FILE_ALLOCATION_INFO info{};info.AllocationSize.QuadPart=size;
+        if(SetFileInformationByHandle(file,FileAllocationInfo,&info,sizeof(info))) return success;
+        const auto status=file_error(GetLastError());
+        if(status!=not_supported) return status;
+        // E06B6 sets EOF first, then trims allocation to the same position. On
+        // hosts without preallocation, only a smaller request needs a resize.
+        LARGE_INTEGER end{};
+        if(!GetFileSizeEx(file,&end)) return file_error(GetLastError());
+        if(size==end.QuadPart) return success;
+        if(size>end.QuadPart) return status;
+    }
+    FILE_END_OF_FILE_INFO info{};info.EndOfFile.QuadPart=size;
+    return SetFileInformationByHandle(file,FileEndOfFileInfo,&info,sizeof(info))?success:file_error(GetLastError());
 }
 }
 struct Xbox::State {
@@ -2959,7 +2976,7 @@ struct Xbox::State {
             // READ DVD STRUCTURE requests physical optical/security data absent
             // from an XISO. Return the real unsupported status;
             // the original caller decides whether it can continue.
-            if(opcode==0xAD) return 0xC00000BB;
+            if(opcode==0xAD) return not_supported;
             if(opcode!=0x5A || mode!=0x3E) throw NativeBoundary(cpu.eip,std::format("unsupported virtual disc SCSI command 0x{:02X}, page 0x{:02X}",opcode,mode));
             if(memory.load<std::uint8_t>(request+8)!=1) return invalid_parameter;
             const auto capacity=memory.load<std::uint32_t>(request+12),buffer=memory.load<std::uint32_t>(request+20);
@@ -3130,14 +3147,14 @@ struct Xbox::State {
                         }
                         file.listing_position=0;file.listing_loaded=true;
                     }
-                    unsigned previous=0;bool any=false;
+                    // Xbox FindFirst/FindNext (E2093, E20FA) consume one record per query,
+                    // even when several names would fit in their 0x148-byte buffer.
                     while(file.listing_position<file.listing.size()) {
                         const auto& entry=file.listing[file.listing_position];
                         if(!wildcard(file.pattern,entry.name)) {++file.listing_position;continue;}
                         const auto header=type==1?64U:12U;
-                        const auto name_length=static_cast<unsigned>(entry.name.size()),required=align_up(header+name_length,8);
-                        if(required>length-written) {if(!any) result=0x80000005;break;}
-                        const auto destination=output+written;
+                        const auto name_length=static_cast<unsigned>(entry.name.size()),required=header+name_length;
+                        if(required>length) {result=0x80000005;break;}
                         FileMetadata native{};
                         const bool native_disk=file.native!=INVALID_HANDLE_VALUE;
                         if(type==1 && native_disk) {
@@ -3150,23 +3167,22 @@ struct Xbox::State {
                             if(native.attributes&FILE_ATTRIBUTE_REPARSE_POINT || native.size>UINT32_MAX)
                                 throw NativeBoundary(cpu.eip,"native directory entry is a link or exceeds the Xbox file size limit");
                         }
-                        std::memset(memory.access(destination,required),0,required);
-                        memory.store<std::uint32_t>(destination+4,static_cast<std::uint32_t>(file.listing_position));
+                        std::memset(memory.access(output,required),0,required);
+                        memory.store<std::uint32_t>(output+4,static_cast<std::uint32_t>(file.listing_position));
                         if(type==1) {
                             const DWORD attributes=native_disk?native.attributes:(entry.directory()?0x11U:0x21U);
                             const std::uint64_t size=(attributes&FILE_ATTRIBUTE_DIRECTORY)?0:native_disk?native.size:entry.size;
                             const auto unit=native_disk?16384ULL:2048ULL;
-                            if(native_disk) file_times(destination+8,native);
-                            memory.store<std::uint64_t>(destination+40,size);
-                            memory.store<std::uint64_t>(destination+48,(size+unit-1)&~(unit-1));
-                            memory.store<std::uint32_t>(destination+56,attributes);
-                            memory.store<std::uint32_t>(destination+60,name_length);
-                        } else memory.store<std::uint32_t>(destination+8,name_length);
-                        std::memcpy(memory.access(destination+header,name_length),entry.name.data(),name_length);
-                        if(any) memory.store<std::uint32_t>(output+previous,written-previous);
-                        previous=written;written+=required;any=true;++file.listing_position;
+                            if(native_disk) file_times(output+8,native);
+                            memory.store<std::uint64_t>(output+40,size);
+                            memory.store<std::uint64_t>(output+48,(size+unit-1)&~(unit-1));
+                            memory.store<std::uint32_t>(output+56,attributes);
+                            memory.store<std::uint32_t>(output+60,name_length);
+                        } else memory.store<std::uint32_t>(output+8,name_length);
+                        std::memcpy(memory.access(output+header,name_length),entry.name.data(),name_length);
+                        written=required;++file.listing_position;break;
                     }
-                    if(!any && result==success) result=0x80000006;
+                    if(!written && result==success) result=0x80000006;
                 }
             }
             memory.store<std::uint32_t>(found->second.address+0x10,result);
@@ -3194,14 +3210,7 @@ struct Xbox::State {
                     else if(argument(cpu,3)<8) result=buffer_too_small;
                     else {
                         const auto size=memory.load<std::uint64_t>(argument(cpu,2));
-                        if(size>INT64_MAX) result=invalid_parameter;
-                        else if(type==19) {
-                            FILE_ALLOCATION_INFO information{};information.AllocationSize.QuadPart=static_cast<LONGLONG>(size);
-                            if(!SetFileInformationByHandle(file.native,FileAllocationInfo,&information,sizeof(information))) result=file_error(GetLastError());
-                        } else {
-                            FILE_END_OF_FILE_INFO information{};information.EndOfFile.QuadPart=static_cast<LONGLONG>(size);
-                            if(!SetFileInformationByHandle(file.native,FileEndOfFileInfo,&information,sizeof(information))) result=file_error(GetLastError());
-                        }
+                        result=size>INT64_MAX?invalid_parameter:set_file_size(file.native,static_cast<LONGLONG>(size),type==19);
                     }
                 } else if(type==13) {
                     if(argument(cpu,3)<1) result=buffer_too_small;
@@ -4695,7 +4704,7 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
             require(cpu.eip==return_sentinel && cpu.registers[esp]==stack+4+arguments.size()*4,"original SDK calling convention");
             return cpu.registers[eax];
         };
-        constexpr std::uint32_t area=0xA000,profile=0x1000,profile_size=0x7C04,signed_size=0x7AB8,aligned_size=0x7E00;
+        constexpr std::uint32_t area=0xA000,profile=0x1000,profile_size=0x7C04,disk_size=0x7C00,signed_size=0x7AB8,aligned_size=0x7E00;
         if(!reload) {
             {
                 // The original start-up code (184C0) takes its string table from the console's game region and,
@@ -4941,7 +4950,7 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
         require(rejected,"damaged semaphore stops at the original wait with its address reported");
         require(invoke(0xFFF00000U+187*16,{semaphore})==success,"shared semaphore close");
         require(invoke(0x000E5D08,{image.title_id,0})==success,"original title storage mount");
-        text(area,"U:\\");const std::u16string name=u"Offline storage check";
+        text(area,"U:\\");const std::u16string name=u"Profile 1";
         std::memcpy(memory.access(area+0x40,(name.size()+1)*2),name.c_str(),(name.size()+1)*2);
         require(invoke(0x000E1445,{area,area+0x40,reload?3U:4U,0,area+0x100,260})==0,"original save-directory creation/reopening");
         std::string path;
@@ -4955,6 +4964,9 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
             cpu.registers[ecx]=profile;cpu.registers[esp]=stack;memory.store<std::uint32_t>(stack,return_sentinel);
             invoke_native(cpu,memory,0x000D6290);
             require(cpu.eip==return_sentinel && cpu.registers[esp]==stack+4,"original signed player-profile initialization");
+            // D91F1..D91FF sizes the save before writing its contents.
+            require(invoke(0xE073A,{handle,disk_size,0,0})==disk_size && invoke(0xE06B6,{handle})!=0,
+                "original SDK sets profile EOF and allocation at the write position");
         }
         memory.store<std::uint64_t>(area+0x700,0);
         require(invoke(0xFFF00000U+(reload?219U:236U)*16,{handle,0,0,0,area+0x710,profile,profile_size,area+0x700})==success &&
@@ -5104,7 +5116,6 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
             require(reference(span(disk,16),changed)!=expected,"changed save data fails integrity verification");
 
             // Prepare a disk-sized save with the title's writer and a foreign console signature.
-            constexpr unsigned disk_size=0x7C00;
             text(area+0x40,"IMPORT");cpu.registers[ecx]=profile;invoke(0xD62E0,{area+0x40,1});
             const auto foreign=reference(Bytes(saved_keys).last(16),reference(span(key,16),span(profile,signed_size)));
             std::memcpy(memory.access(profile+signed_size,foreign.size()),foreign.data(),foreign.size());
@@ -5114,6 +5125,14 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
             import_xbox_save(executable,source,output);
             require(std::ranges::equal(File(source).read(0,disk_size),original),"import preserves the original Xbox file");
             require(import_xbox_save(executable,source,output)=="Profile 2 already contains this save.","repeat import identifies the existing profile");
+
+            // D8B60 searches by save name before opening the profile. Direct opens bypass this search.
+            constexpr auto search=area+0x1000,request=area+0x2000;
+            memory.store(search+0xBF8,request);
+            memory.store<std::uint8_t>(request+4,'U');
+            cpu.registers[ecx]=search;
+            require(invoke(0xD8B60,{0x2C84F8})==1 && memory.load<std::uint32_t>(request+0x134)==0 &&
+                memory.load<std::uint32_t>(request+0x14C)==disk_size,"original game finds Profile 2 with Profile 1 present");
 
             constexpr char16_t imported_name[]=u"Profile 2";
             std::memcpy(memory.access(area+0x40,sizeof(imported_name)),imported_name,sizeof(imported_name));

@@ -22,17 +22,13 @@ I'll try to respond in a timely manner. This is an independent fan project, unaf
 Yes, AI (Codex) assisted in the development of this project. No, this project was not blindly thrown together.
 If you're skeptical, I implore you to try the recompilation for yourself. I take quality control quite seriously!👀
 
-## What's new in 1.17.0
+## What's new in 1.17.1
 
-- **Audio playback.** Looping sounds now wrap at the exact end of the loop, even
-  when it falls in the middle of an audio buffer.
-- **Saves and installation.** The game reads file timestamps more accurately and
-  respects file access permissions. Setup checks its temporary file paths
-  before copying your disc image.
-- **Windows performance.** The prebuilt game uses a new LLVM 23.1.7 optimization
-  profile recorded on Airport Terminal 3, covering the starting grid and driving.
-- **Graphics and mods.** Linux and Steam Deck use DXVK 3.2.1, and macOS uses
-  DXMT 0.81. The built-in mod scripting engine now runs Lua 5.5.1.
+- **Save profiles.** The Load/Save menu now finds later profiles when an earlier
+  slot is occupied. This also fixes autosave failures for those profiles.
+  Existing saves need no conversion.
+- **Save compatibility.** Saving now works when the system can resize a file
+  but cannot reserve disk space in advance.
 
 Coming from a source build? See [Updating between releases](#updating-between-releases)
 to keep your saves. Your own USA or European Xbox XISO is required. Game files are not included.
@@ -163,8 +159,8 @@ leave the compatibility-tool override off. Steam Deck support is experimental.
 You need macOS 15 Sequoia or newer and a Mac with a Metal 3 GPU.
 
 1. On an M-series Mac, download [Burnout2-macOS-AppleSilicon.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-AppleSilicon.dmg).
-   On an Intel Mac, use the [1.16.0 Intel DMG](https://github.com/timftw21/burnout2-recompilation/releases/download/v1.16.0/Burnout2-macOS-Intel.dmg)
-   or [build 1.17.0 from source](BUILDING.txt).
+   On an Intel Mac, download [Burnout2-macOS-Intel.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-Intel.dmg)
+   or [build from source](BUILDING.txt).
 2. Open it and drag **Burnout 2 Recompilation** to **Applications**.
 3. Open the app. The app is not notarized by Apple, so macOS blocks the first
    launch: open **System Settings → Privacy & Security**, click **Open Anyway**
