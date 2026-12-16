@@ -627,12 +627,12 @@ struct Renderer::Impl {
     bool frame_acquired=false,allow_tearing=false;
     ComPtr<ID3D11RenderTargetView> window_view;
     ComPtr<ID3D11VertexShader> display_vs;
-    ComPtr<ID3D11PixelShader> display_ps;
+    ComPtr<ID3D11PixelShader> display_ps,crt_ps;
     ComPtr<ID3D11SamplerState> display_sampler;
     ComPtr<ID3D11RasterizerState> display_raster;
     ComPtr<ID3D11DepthStencilState> display_depth;
     ComPtr<ID3D11Buffer> display_constants;
-    Float4 display_values{};
+    std::array<Float4,2> display_values{};
     DXGI_FORMAT window_format=DXGI_FORMAT_R8G8B8A8_UNORM;
     HdrSettings hdr_settings;
     HdrStatus hdr_output;
@@ -1434,7 +1434,9 @@ void Renderer::attach_window(void* native_window) {
     const auto vs=r.shader(ShaderKind::display_vertex),ps=r.shader(ShaderKind::display_pixel);
     checked(r.device->CreateVertexShader(vs.data(),vs.size(),nullptr,&r.display_vs),"Display vertex shader");
     checked(r.device->CreatePixelShader(ps.data(),ps.size(),nullptr,&r.display_ps),"Display pixel shader");
-    D3D11_BUFFER_DESC constants{};constants.ByteWidth=16;constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    const auto crt=r.shader(ShaderKind::crt_tv);
+    checked(r.device->CreatePixelShader(crt.data(),crt.size(),nullptr,&r.crt_ps),"CRT TV pixel shader");
+    D3D11_BUFFER_DESC constants{};constants.ByteWidth=sizeof(r.display_values);constants.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     checked(r.device->CreateBuffer(&constants,nullptr,&r.display_constants),"Display color constants");
     D3D11_SAMPLER_DESC sampler{};sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sampler.MaxLOD=D3D11_FLOAT32_MAX;
@@ -1627,7 +1629,7 @@ bool Renderer::wait_frame(unsigned timeout_ms) {
 #endif
     r.frame_acquired=true;return true;
 }
-bool Renderer::display(bool wait) {
+bool Renderer::display(bool wait,DisplayFilter filter) {
     auto& r=*impl_;
     PerfScope timing(r.profile,PerfPhase::display);
     if(!r.window || !r.ended || r.recording)
@@ -1668,9 +1670,11 @@ bool Renderer::display(bool wait) {
     r.context->RSSetState(r.display_raster.Get());r.context->OMSetDepthStencilState(r.display_depth.Get(),0);
     r.context->OMSetBlendState(nullptr,nullptr,UINT_MAX);
     r.context->IASetInputLayout(nullptr);r.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    r.context->VSSetShader(r.display_vs.Get(),nullptr,0);r.context->PSSetShader(r.display_ps.Get(),nullptr,0);
+    r.context->VSSetShader(r.display_vs.Get(),nullptr,0);
+    r.context->PSSetShader(filter==DisplayFilter::crt_tv?r.crt_ps.Get():r.display_ps.Get(),nullptr,0);
     const bool hdr_source=r.hdr && r.hdr->ready();
-    const Float4 display_values{r.hdr?1.0f:0.0f,r.hdr_white()/80,hdr_source?1.0f:0.0f,0};
+    const std::array display_values{Float4{r.hdr?1.0f:0.0f,r.hdr_white()/80,hdr_source?1.0f:0.0f,r.hdr_peak()/80},
+                                    Float4{image_width,image_height,0,0}};
     if(display_values!=r.display_values) {r.context->UpdateSubresource(r.display_constants.Get(),0,nullptr,display_values.data(),0,0);r.display_values=display_values;}
     auto constants=r.display_constants.Get();r.context->PSSetConstantBuffers(1,1,&constants);
     auto texture=hdr_source?r.hdr->view():r.antialiasing && r.antialiasing->ready()?r.antialiasing->view():r.ambient_occlusion && r.ambient_occlusion->ready()?r.ambient_occlusion->view():main.texture_view.Get();

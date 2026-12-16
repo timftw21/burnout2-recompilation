@@ -411,7 +411,7 @@ if(B2_XBE)
             ${b2_shader_compiler_inputs}
             "${CMAKE_CURRENT_BINARY_DIR}/generated/target.h"
             "${CMAKE_CURRENT_BINARY_DIR}/generated/kernel_names.h"
-            src/file.h src/xbe.h src/shaders.h src/vertex_program.h src/ambient_occlusion.h
+            src/file.h src/xbe.h src/shaders.h src/vertex_program.h src/ambient_occlusion.h src/hdr.h src/hdr.cpp
             src/tool.cpp src/shader_compiler.cpp src/shaders.cpp src/ambient_occlusion.cpp src/vertex_program.cpp src/xbe.cpp src/file.cpp
         VERBATIM)
     add_custom_target(b2-shaders-generated DEPENDS "${native_shader_stamp}")

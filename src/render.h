@@ -12,6 +12,7 @@ struct ID3D11SamplerState;
 
 namespace b2 {
 inline constexpr int max_resolution_scale=6;
+enum class DisplayFilter {off,crt_tv};
 struct RenderBudgetExceeded : std::runtime_error {
     RenderBudgetExceeded():std::runtime_error("Graphics memory budget exceeded. Lower the resolution or antialiasing.") {}
 };
@@ -181,7 +182,7 @@ public:
     bool needs_motion_camera() const;
     void visibility(const Visibility*) noexcept; // Exclude presentation-only draws from original sample counts.
     void publish_frame(); // Snapshot a completed game frame.
-    bool display(bool wait = true); // Scale the main image when a window buffer is available.
+    bool display(bool wait = true,DisplayFilter filter = DisplayFilter::off); // Scale the main image when a window buffer is available.
     bool wait_frame(unsigned timeout_ms); // Acquire one presentation slot, with a bounded wait.
     bool present(bool vsync,bool wait = true);
     void performance(Performance*); // Opt-in, bounded queries; never waits for results.

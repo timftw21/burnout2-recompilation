@@ -95,11 +95,13 @@ struct ControlScript {
 // Language choices offered for the European release, as the console's XC_LANGUAGE values.
 struct GameLanguage {const char* name;int code;};
 constexpr std::array game_languages{GameLanguage{"English",1},GameLanguage{"French",4},GameLanguage{"German",3},GameLanguage{"Spanish",5},GameLanguage{"Italian",6}};
+constexpr const char* display_filters[]={"Off","CRT TV"};
 struct Preferences {
     std::array<char,4096> xbe{},disc{},music_folder{};
     std::vector<std::string> enabled_mods;
     bool vsync=false,fullscreen=false,keyboard=true,muted=false,show_fps=false,motion_blur=true;
     int aspect_ratio=0; // 0=4:3, 1=16:9, 2=21:9.
+    int display_filter=0;
     int refresh_rate=60,volume=100,resolution_scale=1,antialiasing=0,anisotropy=0;
     int ambient_occlusion=0,ambient_occlusion_strength=35;
     bool hdr=false;
@@ -164,6 +166,7 @@ struct Preferences {
             else if(key=="show_fps") show_fps=value=="1";
             else if(key=="refresh_rate") {if(value=="0") refresh_rate=0;else number(refresh_rate,30,1000);}
             else if(key=="resolution_scale") number(resolution_scale,1,max_resolution_scale);
+            else if(key=="display_filter") number(display_filter,0,int(std::size(display_filters))-1);
             else if(key=="antialiasing") number(antialiasing,0,6);
             else if(key=="ambient_occlusion") number(ambient_occlusion,0,3);
             else if(key=="ambient_occlusion_strength") number(ambient_occlusion_strength,0,100);
@@ -189,7 +192,7 @@ struct Preferences {
         file<<"xbe="<<xbe.data()<<"\ndisc="<<disc.data()<<"\nvsync="<<vsync<<"\nfullscreen="<<fullscreen<<"\nkeyboard="<<keyboard
             <<"\nrefresh_rate="<<refresh_rate<<"\nvolume="<<volume<<"\nmuted="<<muted<<"\nmute_on_focus_loss="<<mute_on_focus_loss
             <<"\nresolution_scale="<<resolution_scale<<"\nshow_fps="<<show_fps<<"\nwidescreen="<<(aspect_ratio!=0)<<"\naspect_ratio="<<aspect_ratio
-            <<"\ncamera_fov="<<camera_fov<<"\nlanguage="<<language
+            <<"\ndisplay_filter="<<display_filter<<"\ncamera_fov="<<camera_fov<<"\nlanguage="<<language
             <<"\nantialiasing="<<antialiasing<<"\nanisotropy="<<anisotropy
             <<"\nambient_occlusion="<<ambient_occlusion<<"\nambient_occlusion_strength="<<ambient_occlusion_strength
             <<"\nhdr="<<hdr<<"\nhdr_paper_white="<<hdr_paper_white<<"\nhdr_peak="<<hdr_peak
@@ -805,8 +808,8 @@ struct App {
         ImGui::TextDisabled("%s",message.mod.c_str());ImGui::TextWrapped("%s",message.text.c_str());ImGui::End();
     }
     std::string benchmark_settings() const {
-        return std::format("\"refresh_rate\":{},\"resolution_scale\":{},\"output_resolution_scale\":{},\"draw_distance\":{},\"widescreen\":{},\"aspect_ratio\":{},\"camera_fov_percent\":{},\"motion_blur\":{},\"vsync\":{}",
-            settings.refresh_rate,active_scale,settings.resolution_scale,settings.draw_distance,active_widescreen,active_aspect_ratio,active_camera_fov(),active_motion_blur,settings.vsync);
+        return std::format("\"refresh_rate\":{},\"resolution_scale\":{},\"output_resolution_scale\":{},\"draw_distance\":{},\"widescreen\":{},\"aspect_ratio\":{},\"camera_fov_percent\":{},\"motion_blur\":{},\"vsync\":{},\"display_filter\":{}",
+            settings.refresh_rate,active_scale,settings.resolution_scale,settings.draw_distance,active_widescreen,active_aspect_ratio,active_camera_fov(),active_motion_blur,settings.vsync,settings.display_filter);
     }
     void stop_benchmark() {
         if(!benchmark_started) return;
@@ -1465,6 +1468,9 @@ struct App {
                             changed|=apply_fullscreen();
                         }
                         setting_help("Switches between a window and fullscreen immediately.");
+                        setting_label("Display filter");
+                        changed|=ImGui::Combo("##Display filter",&settings.display_filter,display_filters,int(std::size(display_filters)));
+                        setting_help("CRT TV adds scanlines, an RGB grille and gentle screen curvature. Applies immediately to the game and its menus.");
                         ImGui::Spacing();ImGui::SeparatorText("RESOLUTION");
                         {
                             const auto label=std::format("{}x ({} x {})",settings.resolution_scale,640*settings.resolution_scale,480*settings.resolution_scale);
@@ -1719,7 +1725,7 @@ struct App {
         if(!playing) apply_settings();
     }
     void display_game(bool wait=true) {
-        if(renderer->display(wait)) {
+        if(renderer->display(wait,DisplayFilter(settings.display_filter))) {
             settings_interface(SDL_GetWindowDisplayScale(window));
             if(renderer->present(settings.vsync,wait)) frame_presented();
         }

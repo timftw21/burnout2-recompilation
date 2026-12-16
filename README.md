@@ -219,6 +219,8 @@ Mods and imported music use a game restart. Hover over options for details.
 - **General:** Set the refresh rate or **Unlimited**, show FPS, and enable
   **Discord Rich Presence**. Presence is off by default and requires Discord desktop.
 - **Graphics:** Choose resolution, aspect ratio, camera FOV, V-sync and Windows HDR output.
+  Set **Display filter** to **CRT TV** for scanlines, an RGB grille and gentle
+  screen curvature. Choose **Off** (the default) to restore the original picture.
   Camera FOV uses percentages (50-150%). **100%** or **Reset** restores the
   original view. Camera zoom effects are preserved. Changes apply immediately.
   Enable HDR in Windows first; hover over its controls for brightness guidance.

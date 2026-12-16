@@ -81,7 +81,10 @@ Image hdr_sdr_image(const HdrImage& source,float paper_white) {
     return image;
 }
 std::string hdr_color_source() {return R"(
-cbuffer DisplayColor:register(b1){float hdr_display;float hdr_white;float hdr_source;float hdr_reserved;}
+cbuffer DisplayColor:register(b1){
+ float hdr_display;float hdr_white;float hdr_source;float hdr_peak;
+ float2 display_size;
+}
 float3 sdrLinear(float3 color) {return color<=0.04045?color/12.92:pow((max(color,0)+0.055)/1.055,2.4);}
 )";}
 std::string hdr_shader_source() {return hdr_color_source()+R"(

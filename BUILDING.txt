@@ -1043,6 +1043,11 @@ music share the native volume and headroom controls. The user confirmed in-game
 selection and playback; all further in-game checking remains manual.
 
 Graphics has Widescreen (16:9), V-sync, fullscreen and internal resolution (1x-6x).
+Display filter defaults to Off (display_filter=0). CRT TV (display_filter=1)
+adds scanlines, an RGB grille and screen curvature in the final display pass.
+The selection saves automatically and applies on the next game frame. Settings
+and overlays are drawn afterward. Frame captures show the filter in window.png
+and preserve the unfiltered game image for diagnostics.
 V-sync defaults off for new installations. At the monitor's refresh rate it
 follows the display queue; lower selected rates retain their cap. Existing saved
 preferences retain their selected value.

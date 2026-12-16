@@ -175,7 +175,7 @@ const char* shader_profile(ShaderKind kind) {
        (kind>=ShaderKind::ao_low && kind<=ShaderKind::ao_high)) return "cs_5_0";
     if(kind==ShaderKind::clear_pixel || kind==ShaderKind::display_pixel || kind==ShaderKind::gui_pixel || kind==ShaderKind::hdr_expand ||
        (kind>=ShaderKind::combiner0 && kind<=ShaderKind::combiner8) ||
-       kind==ShaderKind::fxaa ||
+       kind==ShaderKind::crt_tv || kind==ShaderKind::fxaa ||
        kind==ShaderKind::copy_multisample || kind==ShaderKind::copy_multisample_stencil ||
        kind==ShaderKind::copy_surface || kind==ShaderKind::copy_surface_stencil ||
        (kind>=ShaderKind::color && kind<=ShaderKind::modulate3d) ||
@@ -360,6 +360,40 @@ Texture2D image:register(t0);SamplerState filter:register(s0);
 float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
  float4 color=image.Sample(filter,uv);
  if(hdr_display && !hdr_source) color.rgb=sdrLinear(color.rgb)*hdr_white;
+ return color;
+})";
+    case ShaderKind::crt_tv:return hdr_color_source()+R"(
+Texture2D image:register(t0);SamplerState filter:register(s0);
+float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+ // Bow the picture inward at the edges, keeping the entire frame visible.
+ float2 screen=uv*2-1;
+ float2 glass=screen*(1+float2(0.024,0.036)*screen.yx*screen.yx);
+ float2 coord=glass*0.5+0.5;
+ float2 edge=(1-abs(glass))*display_size*0.5;
+ float radius=display_size.y*0.035;
+ float bezel=saturate(radius+0.5-length(max(radius-edge,0)));
+
+ // Horizontal beam spread and a small offset between the red and blue guns.
+ float2 dx=float2(0.85/640.0,0);
+ float4 color=image.Sample(filter,coord);
+ float3 left=image.Sample(filter,coord-dx).rgb,right=image.Sample(filter,coord+dx).rgb;
+ color.rgb=color.rgb*0.68+left*float3(0.22,0.16,0.10)+right*float3(0.10,0.16,0.22);
+
+ // Leave at least three output pixels per scanline. Bright beams fill more
+ // of the gap, and the RGB grille stays fixed to the physical pixel grid.
+ float lines=min(480.0,floor(display_size.y/3.0));
+ float luma=dot(color.rgb,float3(0.299,0.587,0.114));
+ if(hdr_source) luma=sqrt(saturate(luma/hdr_white));
+ // Center the dark gap on a pixel row at three pixels per line.
+ float beam=1+lerp(0.38,0.21,luma)*cos(6.2831853*coord.y*lines);
+ float stripe=floor(frac(p.x/3.0)*3);
+ float3 grille=0.955+0.135*saturate(1-abs(stripe-float3(0,1,2)));
+ float3 gain=grille*beam*(1.035-0.065*dot(glass,glass))*bezel;
+ if(hdr_source) color.rgb=min(color.rgb*gain*gain,hdr_peak);
+ else {
+  color.rgb=saturate(color.rgb*gain);
+  if(hdr_display) color.rgb=sdrLinear(color.rgb)*hdr_white;
+ }
  return color;
 })";
     case ShaderKind::fxaa:return R"(
