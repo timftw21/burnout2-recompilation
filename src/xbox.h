@@ -9,7 +9,8 @@ namespace b2 {
 class Input;
 struct ScriptResult;
 struct GameSettings {
-    bool widescreen=false,ultrawide=false,motion_blur=true;
+    float aspect=4.f/3;
+    bool motion_blur=true;
     bool skip_intro=false,fast_load=false,clean_hud=false;
     unsigned draw_distance=1;
     unsigned camera_fov=100;
@@ -25,8 +26,9 @@ struct XboxHost {
     std::array<std::uint32_t,4> watch_semaphores{};
     std::filesystem::path storage_root;
     Performance* performance=nullptr;
-    bool widescreen=false;
-    bool ultrawide=false,motion_blur=true;
+    float aspect=4.f/3;
+    bool widescreen() const {return aspect>4.f/3;}
+    bool motion_blur=true;
     bool skip_intro=false,fast_load=false,clean_hud=false;
     bool audio_output=true;
     unsigned draw_distance=1;

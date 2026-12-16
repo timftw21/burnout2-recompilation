@@ -47,9 +47,11 @@ namespace {
 void checked(HRESULT result, std::string_view operation) {
     if (FAILED(result)) throw std::runtime_error(std::format("{} failed: 0x{:08X}", operation, static_cast<unsigned>(result)));
 }
-void extent(std::uint32_t width, std::uint32_t height) {
-    if (!width || !height || width > 4096 || height > 4096)
-        throw std::runtime_error("Image dimensions must be 1..4096");
+// Guest resources and decoded image files have a smaller limit than the
+// host display buffer and captures of that buffer.
+void extent(std::uint32_t width, std::uint32_t height, std::uint32_t limit=4096) {
+    if (!width || !height || width > limit || height > limit)
+        throw std::runtime_error(std::format("Image dimensions must be 1..{}",limit));
 }
 void check_resolution_scale(unsigned scale) {
     if(!scale || scale>max_resolution_scale)
@@ -349,7 +351,7 @@ AttributeFormat attribute_format(std::uint32_t format) {
 }
 
 void save_png(const Image& image, const std::filesystem::path& path, bool replace) {
-    extent(image.width, image.height);
+    extent(image.width,image.height,D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
     if (image.rgba.size() != std::size_t(image.width) * image.height * 4) throw std::runtime_error("Invalid RGBA image size");
 #ifdef _WIN32
     ComScope scope;
@@ -1643,7 +1645,7 @@ bool Renderer::display(bool wait,DisplayFilter filter) {
     const auto width=static_cast<std::uint32_t>(pixel_width),height=static_cast<std::uint32_t>(pixel_height);
 #endif
     if(!width || !height) return false;
-    extent(width,height);
+    extent(width,height,D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
     if(!wait_frame(wait?UINT32_MAX:0)) return false;
     GpuSpan gpu(r.gpu_meter.get(),2);
     r.unbind_textures();r.context->OMSetRenderTargets(0,nullptr,nullptr);

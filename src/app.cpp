@@ -96,11 +96,17 @@ struct ControlScript {
 struct GameLanguage {const char* name;int code;};
 constexpr std::array game_languages{GameLanguage{"English",1},GameLanguage{"French",4},GameLanguage{"German",3},GameLanguage{"Spanish",5},GameLanguage{"Italian",6}};
 constexpr const char* display_filters[]={"Off","CRT TV"};
+// The table index is the saved aspect_ratio. Keep existing entries in order.
+struct DisplayAspect {const char* name;float ratio;};
+constexpr DisplayAspect display_aspects[]={
+    {"Standard (4:3)",4.f/3},{"Widescreen (16:9)",16.f/9},
+    {"Ultrawide (21:9)",21.f/9},{"Super ultrawide (32:9)",32.f/9}
+};
 struct Preferences {
     std::array<char,4096> xbe{},disc{},music_folder{};
     std::vector<std::string> enabled_mods;
     bool vsync=false,fullscreen=false,keyboard=true,muted=false,show_fps=false,motion_blur=true;
-    int aspect_ratio=0; // 0=4:3, 1=16:9, 2=21:9.
+    int aspect_ratio=0;
     int display_filter=0;
     int refresh_rate=60,volume=100,resolution_scale=1,antialiasing=0,anisotropy=0;
     int ambient_occlusion=0,ambient_occlusion_strength=35;
@@ -138,7 +144,7 @@ struct Preferences {
             else if(key=="fullscreen") fullscreen=value=="1";
             else if(key=="widescreen" && !has_aspect) aspect_ratio=value=="1"?1:0;
             else if(key=="aspect_ratio") {
-                int candidate=-1;number(candidate,0,2);
+                int candidate=-1;number(candidate,0,int(std::size(display_aspects))-1);
                 if(candidate>=0) {aspect_ratio=candidate;has_aspect=true;}
             }
             else if(key=="motion_blur") motion_blur=value=="1";
@@ -205,7 +211,7 @@ struct Preferences {
         write_text(path,file.view(),true);
     }
     void select_refresh_rate(int rate) {refresh_rate=rate;}
-    float aspect() const {return aspect_ratio==2?21.0f/9:aspect_ratio==1?16.0f/9:4.0f/3;}
+    float aspect() const {return display_aspects[aspect_ratio].ratio;}
     HdrSettings hdr_options() const {return {hdr,unsigned(hdr_paper_white),unsigned(hdr_peak)};}
     float output_gain(bool focused) const {return muted || (mute_on_focus_loss && !focused)?0:volume/100.0f;}
 
@@ -1449,9 +1455,9 @@ struct App {
                     }
                     case 3: {
                         ImGui::SeparatorText("DISPLAY");
-                        constexpr const char* aspects[]={"Standard (4:3)","Widescreen (16:9)","Ultrawide (21:9)"};
                         setting_label("Aspect ratio");
-                        changed|=ImGui::Combo("##Aspect ratio",&settings.aspect_ratio,aspects,int(std::size(aspects)));
+                        changed|=ImGui::Combo("##Aspect ratio",&settings.aspect_ratio,[](void*,int i){return display_aspects[i].name;},
+                            nullptr,int(std::size(display_aspects)));
                         setting_help("Wider views reveal more of the scene horizontally. HUD proportions and edge placement are preserved. Applies immediately.");
                         setting_label("Camera FOV");
                         int fov_percent=int(active_camera_fov());
@@ -1790,7 +1796,7 @@ struct App {
         const auto apply=[&](const Preferences& selected) {
             renderer->configure(selected.resolution_scale,selected.antialiasing,selected.anisotropy,
                 unsigned(selected.ambient_occlusion),selected.ambient_occlusion_strength/100.0f,selected.hdr_options());
-            if(game) game->settings({selected.aspect_ratio!=0,selected.aspect_ratio==2,selected.motion_blur,
+            if(game) game->settings({selected.aspect(),selected.motion_blur,
                 selected.skip_intro,selected.fast_load,selected.clean_hud,unsigned(selected.draw_distance),script_fov.value_or(unsigned(selected.camera_fov)),settings.loop_track,unsigned(selected.resolution_scale)});
             renderer->clean_hud(selected.clean_hud);renderer->aspect_ratio(selected.aspect());
         };
@@ -1830,8 +1836,7 @@ struct App {
         std::vector<std::byte> ram(64*1024*1024);image.load(std::span(ram).subspan(image.base,image.image_size));Memory memory(0,ram);
         XboxHost host{renderer.get(),input.get(),[&]{return poll_game();},[&]{game_flip();}};
         host.storage_root=storage_override;
-        host.widescreen=active_widescreen;
-        host.ultrawide=active_aspect_ratio==2;host.motion_blur=active_motion_blur;
+        host.aspect=settings.aspect();host.motion_blur=active_motion_blur;
         host.skip_intro=settings.skip_intro;host.fast_load=settings.fast_load;host.clean_hud=settings.clean_hud;host.draw_distance=unsigned(settings.draw_distance);
         host.camera_fov=unsigned(settings.camera_fov);host.resolution_scale=unsigned(active_scale);
         // The original game reads the language once at start-up, and only for a European executable.
@@ -1968,7 +1973,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     FrameRate counter_rate;counter_rate.sample(1);
     for(unsigned frame=1;frame<=60;++frame) counter_rate.sample(1+frame*1000000000ULL/120);
     if(std::abs(counter_rate.value-120)>0.01) throw std::runtime_error("Frame rate counter did not measure 120 FPS");
-    Preferences saved(false);saved.resolution_scale=max_resolution_scale;saved.select_refresh_rate(144);saved.show_fps=true;saved.aspect_ratio=2;saved.motion_blur=false;saved.bindings[15]=SDL_SCANCODE_Z;
+    Preferences saved(false);saved.resolution_scale=max_resolution_scale;saved.select_refresh_rate(144);saved.show_fps=true;saved.aspect_ratio=3;saved.motion_blur=false;saved.bindings[15]=SDL_SCANCODE_Z;
     saved.custom_music=true;saved.loop_track=true;saved.mute_on_focus_loss=true;copy_text(saved.music_folder.data(),saved.music_folder.size(),"Music/Custom playlist");
     saved.antialiasing=6;saved.anisotropy=16;saved.ambient_occlusion=3;saved.ambient_occlusion_strength=47;
     saved.hdr=true;saved.hdr_paper_white=240;saved.hdr_peak=800;saved.discord_presence=true;
@@ -1994,7 +1999,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
             throw std::runtime_error("Failed settings publication damaged saved preferences");
         std::filesystem::remove(temporary);
     }
-    if(restored.bindings!=saved.bindings || restored.controller_bindings!=saved.controller_bindings || restored.resolution_scale!=saved.resolution_scale || restored.refresh_rate!=144 || !restored.show_fps || restored.aspect_ratio!=2 || restored.motion_blur ||
+    if(restored.bindings!=saved.bindings || restored.controller_bindings!=saved.controller_bindings || restored.resolution_scale!=saved.resolution_scale || restored.refresh_rate!=144 || !restored.show_fps || restored.aspect()!=32.f/9 || restored.motion_blur ||
        !restored.custom_music || !restored.loop_track || !restored.mute_on_focus_loss || restored.music_folder!=saved.music_folder || restored.antialiasing!=6 || restored.anisotropy!=16 || restored.ambient_occlusion!=3 || restored.ambient_occlusion_strength!=47 ||
        !restored.skip_intro || !restored.fast_load || restored.clean_hud || restored.draw_distance!=4 || restored.camera_fov!=75 || restored.language!=4 || restored.enabled_mods!=saved.enabled_mods ||
        !restored.hdr || restored.hdr_paper_white!=240 || restored.hdr_peak!=800 || !restored.discord_presence)
@@ -2051,7 +2056,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
         throw std::runtime_error("Legacy settings did not preserve widescreen and original motion blur");
     {std::ofstream file(preferences);file<<"aspect_ratio=2\nwidescreen=0\n";}
     if(Preferences(true,preferences).aspect_ratio!=2) throw std::runtime_error("Legacy widescreen replaced an explicit aspect ratio");
-    {std::ofstream file(preferences);file<<"key_accelerate="<<SDL_SCANCODE_ESCAPE<<"\nkey_brake=999999\nrefresh_rate=1\nresolution_scale=99\nantialiasing=7\nanisotropy=3\ndraw_distance=3\nambient_occlusion=4\nambient_occlusion_strength=101\naspect_ratio=3\nhdr_paper_white=79\nhdr_peak=10001\n";}
+    {std::ofstream file(preferences);file<<"key_accelerate="<<SDL_SCANCODE_ESCAPE<<"\nkey_brake=999999\nrefresh_rate=1\nresolution_scale=99\nantialiasing=7\nanisotropy=3\ndraw_distance=3\nambient_occlusion=4\nambient_occlusion_strength=101\naspect_ratio=4\nhdr_paper_white=79\nhdr_peak=10001\n";}
     Preferences invalid(true,preferences);std::filesystem::remove(preferences);
     if(invalid.bindings!=default_keyboard_bindings() || invalid.refresh_rate!=60 || invalid.resolution_scale!=1 || invalid.antialiasing || invalid.anisotropy || invalid.draw_distance!=1 || invalid.ambient_occlusion || invalid.ambient_occlusion_strength!=35 || invalid.aspect_ratio || !invalid.motion_blur) throw std::runtime_error("Invalid settings replaced valid defaults");
     if(invalid.hdr || invalid.hdr_paper_white!=200 || invalid.hdr_peak) throw std::runtime_error("Invalid HDR settings replaced valid defaults");
@@ -2339,11 +2344,10 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
         if(std::abs(measured[test]-rate)>rate*0.08) throw std::runtime_error(std::format("Frame pacing differs from {} Hz: {:.2f}",rate,measured[test]));
     }
     app.show_settings=false;
-    app.settings.aspect_ratio=1;app.configure_graphics();
-    for(unsigned wide=0;wide<4;++wide) {
-        app.settings.aspect_ratio=wide>=2?2:1;app.configure_graphics();
-        if(wide==2) resize(960,720);
-        if(wide%2) resize(1280,540);
+    constexpr const char* aspect_suffixes[]={"","-widescreen","-ultrawide","-super-ultrawide"};
+    for(int ratio:{1,2,3}) for(bool wide_window:{false,true}) {
+        app.settings.aspect_ratio=ratio;app.configure_graphics();
+        if(wide_window) resize(1280,540);else resize(960,720);
         app.poll();app.renderer->begin(0xFF4080C0);app.renderer->end();
         if(!app.renderer->display()) throw std::runtime_error("Widescreen image could not be displayed");
         const auto image=app.renderer->read_display();
@@ -2351,12 +2355,12 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
             const auto pixel=(std::size_t(y)*image.width+x)*4;
             return image.rgba[pixel]==std::byte{} && image.rgba[pixel+1]==std::byte{} && image.rgba[pixel+2]==std::byte{};
         };
-        if(black(image.width/2,image.height/2) ||
-           (wide%2?(wide==1?(!black(40,image.height/2) || !black(image.width-40,image.height/2)):
-                              (black(40,image.height/2) || black(image.width-40,image.height/2))):
-                    (!black(image.width/2,40) || !black(image.width/2,image.height-40))))
+        const bool side_bars=wide_window && ratio==1,top_bars=!wide_window || ratio==3;
+        if(black(image.width/2,image.height/2) || black(40,image.height/2)!=side_bars ||
+           black(image.width-40,image.height/2)!=side_bars || black(image.width/2,40)!=top_bars ||
+           black(image.width/2,image.height-40)!=top_bars)
             throw std::runtime_error("Selected display aspect ratio was not preserved");
-        auto output=path.parent_path()/path.stem();output+=wide>=2?"-ultrawide":"-widescreen";output+=wide%2?"-wide-window":"";output+=path.extension();
+        auto output=path.parent_path()/path.stem();output+=aspect_suffixes[ratio];if(wide_window) output+="-wide-window";output+=path.extension();
         save_png(image,output);app.renderer->present(false);
     }
     app.settings.aspect_ratio=0;app.configure_graphics();

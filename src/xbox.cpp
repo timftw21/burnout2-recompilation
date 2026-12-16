@@ -601,7 +601,7 @@ struct Xbox::State {
         auto& cpu=thread->cpu;
         cpu.kernel=&services; cpu.clock=&clock; cpu.diagnostic=live && graphics_initialized?nullptr:&diagnostic;
         cpu.skip_intro=host.skip_intro;cpu.fast_load=host.fast_load;cpu.clean_hud=host.clean_hud;cpu.draw_distance=float(host.draw_distance);
-        cpu.ultrawide=host.ultrawide;cpu.motion_blur=host.motion_blur;
+        cpu.widescreen_aspect=std::max(16.f/9,host.aspect);cpu.motion_blur=host.motion_blur;
         cpu.camera_fov=host.camera_fov;
         cpu.game_timing=host.renderer?&game_timing:nullptr;
         cpu.presentation=host.renderer?&presentation:nullptr;
@@ -609,7 +609,7 @@ struct Xbox::State {
         cpu.script_events=script_runtime?&script_runtime->events():nullptr;
         if(!host.imported_tracks.empty()) cpu.world_materials=&imported.materials;
         if(!world_storage.empty()) cpu.world_view=&world_view;
-        hud_layout.enabled=host.widescreen;hud_layout.pixel_scale=float(std::max(1U,host.resolution_scale));cpu.hud_layout=&hud_layout;
+        hud_layout.enabled=host.widescreen();hud_layout.pixel_scale=float(std::max(1U,host.resolution_scale));cpu.hud_layout=&hud_layout;
         cpu.profile=host.performance && host.performance->active()?host.performance:nullptr;
         cpu.preempt=[](Cpu& cpu) {
             auto& host=*static_cast<State*>(cpu.kernel->context);
@@ -2391,7 +2391,7 @@ struct Xbox::State {
             // Native wide split-screen already uses an approximately 854-wide
             // canvas. Compensate only the horizontal stretch still remaining.
             if(!(native_scale>0) || !std::isfinite(native_scale)) throw NativeBoundary(address,"invalid HUD canvas scale");
-            hud_layout.scale=host.widescreen?std::min(1.0f,(host.ultrawide?4.0f/7:0.75f)/native_scale):1;
+            hud_layout.scale=host.widescreen()?std::min(1.0f,(4.f/3)/host.aspect/native_scale):1;
             break;
         }
         case 0x81158:case 0x81369:case 0x817F7:
@@ -3577,7 +3577,7 @@ struct Xbox::State {
         } else if constexpr(Ordinal==2) {
             const auto option=argument(cpu,1),parameter=argument(cpu,2);
             if(option==6) // AV_PACK_STANDARD | AV_STANDARD_NTSC_M | AV_FLAGS_60Hz.
-                memory.store<std::uint32_t>(argument(cpu,3),0x00400101|(host.widescreen?0x00010000U:0U));
+                memory.store<std::uint32_t>(argument(cpu,3),0x00400101|(host.widescreen()?0x00010000U:0U));
             else if(option==11 && parameter<=5) flicker_filter=parameter;
             else if(option==14) luma_filter=parameter!=0;
             else throw NativeBoundary(cpu.eip,"native TV encoder option is unbound");
@@ -3590,7 +3590,7 @@ struct Xbox::State {
             // of the original machine's EEPROM or cryptographic keys.
             std::optional<std::uint32_t> value;
             if(index==7) value=host.language; // XC_LANGUAGE; the original reads it at start-up for a European executable.
-            else if(index==8) value=host.widescreen?0x00010000U:0U; // XC_VIDEO_FLAGS: native anamorphic widescreen.
+            else if(index==8) value=host.widescreen()?0x00010000U:0U; // XC_VIDEO_FLAGS: native anamorphic widescreen.
             else if(index==9 || index==10 || index==17) value=0; // Stereo, no parental restriction.
             else if(index==0x103) value=0x00400100; // NTSC-M factory AV region.
             else if(index==0x104) value=image.game_region; // The disc's own game region: 1 North America, 4 Europe.
@@ -3795,21 +3795,21 @@ void Xbox::settings(const GameSettings& settings) {
         s.memory.map(s.world_base&0x7FFFFFFF,s.world_storage);s.memory.map(s.world_base,s.world_storage);
         s.world_view.list=s.world_scratch+0x400;
     }
-    const bool aspect_changed=host.widescreen!=settings.widescreen || host.ultrawide!=settings.ultrawide;
+    const bool aspect_changed=host.aspect!=settings.aspect;
     if(host.clean_hud!=settings.clean_hud && s.gpu) s.gpu->clean_hud(settings.clean_hud);
-    host.widescreen=settings.widescreen;host.ultrawide=settings.ultrawide;host.motion_blur=settings.motion_blur;
+    host.aspect=settings.aspect;host.motion_blur=settings.motion_blur;
     host.skip_intro=settings.skip_intro;host.fast_load=settings.fast_load;host.clean_hud=settings.clean_hud;
     if(host.draw_distance!=settings.draw_distance) {
         s.world_view.manager=0;s.world_view.blending=s.world_view.props_blending=false;s.world_handoffs={};
         s.world_prepare_pending=settings.draw_distance>1;
     }
-    host.draw_distance=settings.draw_distance;s.hud_layout.enabled=host.widescreen;
+    host.draw_distance=settings.draw_distance;s.hud_layout.enabled=host.widescreen();
     host.resolution_scale=settings.resolution_scale;s.hud_layout.pixel_scale=float(std::max(1U,settings.resolution_scale));
     host.camera_fov=settings.camera_fov;host.loop_track=settings.loop_track;
     for(auto& thread:s.threads) {
         auto& cpu=thread->cpu;
         cpu.skip_intro=host.skip_intro;cpu.fast_load=host.fast_load;cpu.clean_hud=host.clean_hud;
-        cpu.ultrawide=host.ultrawide;cpu.motion_blur=host.motion_blur;cpu.draw_distance=float(host.draw_distance);
+        cpu.widescreen_aspect=std::max(16.f/9,host.aspect);cpu.motion_blur=host.motion_blur;cpu.draw_distance=float(host.draw_distance);
         cpu.camera_fov=host.camera_fov;
         cpu.world_view=s.world_storage.empty()?nullptr:&s.world_view;
     }
@@ -3850,7 +3850,7 @@ void Xbox::capture_frame(const std::filesystem::path& directory,bool automated) 
     const auto& memory=state_->memory;
     std::ostringstream snapshot;
     snapshot<<std::format("{{\"format\":\"b2-game-state-v1\",\"phase\":\"capture_request\",\"source_sha256\":{},\"widescreen\":{},\"replay\":{{\"frames\":{},\"index\":{},\"loaded\":{},\"playback\":{},\"finished\":{},\"fade_state\":{},\"deadline_bits\":{},\"buffer\":{}}},\"memory\":[",
-        json(state_->image.sha256),state_->host.widescreen,memory.load<std::uint32_t>(0x002FFD68),memory.load<std::uint32_t>(0x002FFD6C),
+        json(state_->image.sha256),state_->host.widescreen(),memory.load<std::uint32_t>(0x002FFD68),memory.load<std::uint32_t>(0x002FFD6C),
         memory.load<std::uint32_t>(0x002FFD70),memory.load<std::uint32_t>(0x002FFD74),memory.load<std::uint32_t>(0x002FFD78),
         memory.load<std::uint32_t>(0x002FFD7C),memory.load<std::uint32_t>(0x002FFD80),json(hex32(memory.load<std::uint32_t>(0x00522358))));
     // Bounded original title state; collecting it requires an explicit capture.
@@ -4720,7 +4720,7 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
     std::array<std::byte,32> saved_keys{};
     for(unsigned reload=0;reload<3;++reload) {
         std::vector<std::byte> ram(64*1024*1024);image.load(std::span(ram).subspan(image.base,image.image_size));Memory memory(0,ram);
-        XboxHost provider;provider.storage_root=output;provider.widescreen=reload==1;
+        XboxHost provider;provider.storage_root=output;provider.aspect=reload==1?16.f/9:4.f/3;
         Xbox xbox(image,memory,ram,{},std::move(provider));auto& state=*xbox.state_;
         auto& thread=state.create(0,0,0,image.stack_commit,0,false);state.current=&thread;
         auto& cpu=thread.cpu;cpu.preempt=nullptr;state.diagnostic.remaining=2000000;
@@ -4847,21 +4847,21 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
         }
         if(!reload) {
             const auto count=state.threads.size();
-            for(unsigned mode:{0U,2U}) for(unsigned ratio:{1U,2U,0U}) {
+            for(unsigned mode:{0U,2U}) for(float ratio:{16.f/9,21.f/9,32.f/9,4.f/3}) {
                 memory.store<std::uint32_t>(view+0x6AC7C,mode);
-                const bool enabled=ratio!=0;
-                const auto fov=ratio==2?150U:enabled?50U:100U;
-                xbox.settings({enabled,ratio==2,!enabled,enabled,enabled,enabled,ratio==2?4U:enabled?2U:1U,fov});
-                const auto expected=ratio==2?(mode==2?0x3F955555U:0x40155555U):ratio==1?(mode==2?0x3F638E39U:0x3FE38E39U):0x3FAAAAABU;
+                const bool enabled=ratio>4.f/3,ultrawide=ratio>16.f/9;
+                const auto fov=ultrawide?150U:enabled?50U:100U,distance=ultrawide?4U:enabled?2U:1U;
+                xbox.settings({ratio,!enabled,enabled,enabled,enabled,distance,fov});
+                const auto expected=std::bit_cast<std::uint32_t>(enabled && mode==2?ratio/2:ratio);
                 require(memory.load<std::uint32_t>(0x4D03F8)==unsigned(enabled) && memory.load<std::uint32_t>(aspect)==expected &&
                     memory.load<std::uint32_t>(aspect+0x660)==expected,"live aspect switch uses both original view slots");
                 require(state.threads.size()==count && cpu.hud_layout && cpu.hud_layout->enabled==enabled &&
                     cpu.skip_intro==enabled && cpu.fast_load==enabled && cpu.clean_hud==enabled && cpu.motion_blur!=enabled &&
-                    cpu.draw_distance==(ratio==2?4:enabled?2:1) && cpu.camera_fov==fov,"live enhancements preserve the running guest thread");
+                    cpu.draw_distance==distance && cpu.camera_fov==fov,"live enhancements preserve the running guest thread");
             }
             auto& worker=state.create(0,0,0,image.stack_commit,0,true);
-            xbox.settings({true,true,false,true,true,true,4,75});
-            require(worker.cpu.ultrawide && worker.cpu.fast_load && worker.cpu.clean_hud && worker.cpu.draw_distance==4 && worker.cpu.camera_fov==75,
+            xbox.settings({32.f/9,false,true,true,true,4,75});
+            require(worker.cpu.widescreen_aspect==32.f/9 && worker.cpu.fast_load && worker.cpu.clean_hud && worker.cpu.draw_distance==4 && worker.cpu.camera_fov==75,
                 "live settings update suspended workers");
             xbox.settings({});memory.store<std::uint32_t>(view+0x6AC7C,0);
             // Run the original body and movable-part mesh selection, stopping

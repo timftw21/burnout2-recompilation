@@ -1042,7 +1042,7 @@ of generating fixtures. Import preserves recording levels; built-in and imported
 music share the native volume and headroom controls. The user confirmed in-game
 selection and playback; all further in-game checking remains manual.
 
-Graphics has Widescreen (16:9), V-sync, fullscreen and internal resolution (1x-6x).
+Graphics has aspect ratio, V-sync, fullscreen and internal resolution (1x-6x).
 Display filter defaults to Off (display_filter=0). CRT TV (display_filter=1)
 adds scanlines, an RGB grille and screen curvature in the final display pass.
 The selection saves automatically and applies on the next game frame. Settings
@@ -1144,8 +1144,11 @@ Progress is shared across game profiles in this installation and saves separatel
 in data/local/achievements.cfg
 beside settings.cfg. Back up this file with your saves. Saves run in the background;
 closing the app finishes pending writes. Existing medals do not unlock retroactively.
-Graphics / Display offers 4:3, 16:9 and 21:9 aspect ratios. Camera FOV adjusts
-driving and replay views from 50% to 150% of the original vertical angle.
+Graphics / Display offers 4:3, 16:9, 21:9 and 32:9 aspect ratios.
+Select Super ultrawide (32:9) for a 5120x1440 display. Fullscreen uses the
+desktop resolution and preserves the selected aspect ratio.
+Camera FOV adjusts driving and replay views from 50% to 150% of the
+original vertical angle.
 100% and Reset restore the original view. Higher values show more of the scene;
 lower values zoom in. Camera zoom effects are preserved, with effective angles
 clamped to 1-170 degrees. It applies during play and saves as camera_fov=100.

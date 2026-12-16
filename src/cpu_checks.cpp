@@ -1125,7 +1125,7 @@ unsigned check_presentation(Memory& memory) {
     // Adjust the real camera/frustum, then restore its simulation lens. Each
     // draw starts from authored data, including when the slider changes live.
     memory.store<std::uint32_t>(wrapper+0x4A0,0);memory.store<std::uint32_t>(wrapper+0x4A4,0);
-    for(const auto site:{0xADCA0U,0xA6130U,0xB58C0U}) for(float aspect:{4.f/3,16.f/9,21.f/9,8.f/9,7.f/6}) {
+    for(const auto site:{0xADCA0U,0xA6130U,0xB58C0U}) for(float aspect:{4.f/3,16.f/9,21.f/9,32.f/9,8.f/9,7.f/6}) {
         presentation->reset();timing.step=1;timing.remainder=0;
         lens(0.5f,0.1f);
         memory.store<std::uint32_t>(camera+0x68,std::bit_cast<std::uint32_t>(0.5f*aspect));
@@ -1959,11 +1959,11 @@ unsigned check_cpu_image(const std::filesystem::path& path) {
         require(second_player && second_player->type==ScriptEventType::starting_boost && second_player->player==2,
             "Gameplay events need achievements enabled or lose split-screen player identity");++cases;
     }
-    for(bool ultrawide:{false,true}) for(unsigned split:{0U,2U}) {
-        Cpu cpu;cpu.ultrawide=ultrawide;cpu.registers[ecx]=0x3D8570;cpu.registers[esp]=stack;
+    for(float ratio:{16.f/9,21.f/9,32.f/9}) for(unsigned split:{0U,2U}) {
+        Cpu cpu;cpu.widescreen_aspect=ratio;cpu.registers[ecx]=0x3D8570;cpu.registers[esp]=stack;
         memory.store<std::uint32_t>(stack,0xABCDEF00);memory.store<std::uint32_t>(stack+4,1);
         memory.store<std::uint32_t>(0x3D8570+0x6AC7C,split);invoke_native(cpu,memory,0xB8700);
-        const auto aspect=ultrawide?(split?0x3F955555U:0x40155555U):(split?0x3F638E39U:0x3FE38E39U);
+        const auto aspect=std::bit_cast<std::uint32_t>(split?ratio/2:ratio);
         require(memory.load<std::uint32_t>(0x3D8570+0x6AC84)==aspect && memory.load<std::uint32_t>(0x3D8570+0x6AC84+0x660)==aspect,
             "Selected full/split camera aspect was not applied to both views");
         require(cpu.eip==0xABCDEF00 && cpu.registers[esp]==stack+8,"Camera aspect changed the calling convention");++cases;

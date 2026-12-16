@@ -106,8 +106,9 @@ struct Cpu {
     Performance* profile = nullptr;
     // Optional changes to verified title logic, separate from platform bindings.
     bool skip_intro = false, fast_load = false, clean_hud = false;
-    bool ultrawide = false,motion_blur = true;
+    bool motion_blur = true;
     float draw_distance = 1;
+    float widescreen_aspect = 16.f/9;
     const WorldMaterials* world_materials = nullptr;
     const WorldView* world_view = nullptr;
     HudLayout* hud_layout = nullptr;

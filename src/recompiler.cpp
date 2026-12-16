@@ -967,7 +967,8 @@ public:
                     throw std::runtime_error("Camera aspect signature changed");
                 // Keep vertical FOV and the original split-view layout; widen
                 // the actual camera/frustum rather than stretching a 16:9 view.
-                body << "    const auto value = cpu.ultrawide?" << (operands[1].imm.value.u==0x3F638E39?"0x3F955555U":"0x40155555U") << ':' << read(operands[1]) << ";\n";
+                body << "    const auto value = std::bit_cast<std::uint32_t>(cpu.widescreen_aspect"
+                     << (operands[1].imm.value.u==0x3F638E39?"*0.5f":"") << ");\n";
             } else if(instruction.address==0xA97CE) {
                 if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="8B01")
                     throw std::runtime_error("Motion blur enable signature changed");
