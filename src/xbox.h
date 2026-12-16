@@ -94,6 +94,7 @@ public:
     bool save_frame(const std::filesystem::path&);
     void output_gain(float);
     bool fast_loading() const;
+    const char* activity() const; // Static label for the current game mode.
     void settings(const GameSettings&); // Apply at a completed game frame.
     const ScriptResult& startup_scripts() const;
     void capture_frame(const std::filesystem::path& directory,bool automated=false);

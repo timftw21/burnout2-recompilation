@@ -3757,6 +3757,34 @@ struct Xbox::State {
 Xbox::Xbox(Xbe& image,Memory& memory,std::span<std::byte> ram,const std::filesystem::path& disc,XboxHost host):state_(std::make_unique<State>(image,memory,ram,disc,std::move(host))) {}
 Xbox::~Xbox()=default;
 bool Xbox::fast_loading() const {return state_->host.fast_load && state_->game_timing.loading_started;}
+const char* Xbox::activity() const {
+    const auto& memory=state_->memory;
+    // The frontend selects a scene through 2FE318 at 133D0. Its initializer
+    // sets the active mode at 34AB58. Returning to the menus clears it at 13132.
+    const auto mode=memory.load<std::uint32_t>(0x34AB58);
+    switch(mode) {
+    case 1:return "Single Race";
+    case 2:case 4: {
+        // 40F39 splits the two Championship seasons at event 15.
+        const auto event=memory.load<std::uint32_t>(0x351728);
+        const bool custom=event>=15 && event<22;
+        if(mode==4) return custom?"Custom Series Championship - Pursuit":"Championship - Pursuit";
+        return custom?"Custom Series Championship":"Championship";
+    }
+    case 3:return "Pursuit";
+    case 5:return "Face Off";
+    case 6:return "Championship - Face Off";
+    case 7:return "Crash";
+    case 8:return "Time Attack";
+    case 10:return "Multiplayer - Single Race";
+    case 11:return "Multiplayer - Face Off";
+    case 12:return "Multiplayer - Pursuit";
+    case 13:return "Multiplayer";
+    case 14:return "Multiplayer - Crash";
+    case 15:return "Offensive Driving 101";
+    default:return "In the menus";
+    }
+}
 void Xbox::settings(const GameSettings& settings) {
     auto& s=*state_;auto& host=s.host;
     if(settings.draw_distance!=1 && settings.draw_distance!=2 && settings.draw_distance!=4)

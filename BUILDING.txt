@@ -1349,8 +1349,10 @@ stop. Race modes and scene audio parity remain unverified.
 & .\build\windows\Release\b2.exe --check-window build/checks/settings-warp.png --warp
 & .\build\windows\Release\b2.exe --run-game data/local/default.xbe --disc 'Burnout 2\Burnout 2 - Point of Impact (USA).xiso.iso' --seconds 20 --frame build/checks/live.png
 
-General > Discord Rich Presence shares whether the game is running or settings
-are open, together with elapsed time. It is off by default and saves automatically.
+General > Discord Rich Presence shares the current game mode and elapsed time.
+Sharing starts when the game launches and stops on return to the launcher.
+Opening settings and watching replays leave the activity unchanged.
+Presence is off by default and saves automatically.
 The Discord desktop app must be running with activity sharing allowed. No account
 linking, bot or extra DLL is needed. Turning the setting off or closing the game
 clears its activity. Connections retry automatically if Discord starts later.

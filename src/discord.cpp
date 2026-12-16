@@ -1,5 +1,6 @@
 #include "discord.h"
 #include "file.h"
+#include "xbox.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -154,7 +155,8 @@ struct Connection {
 struct DiscordPresence::Impl {
     std::string application;
     bool configured=false;
-    std::atomic<unsigned> desired{0};
+    // Only static labels cross threads. Guest memory stays on the game thread.
+    std::atomic<const char*> desired{nullptr};
     std::atomic<bool> stopping{false};
     std::atomic<Status> status{Status::disabled};
     std::mutex mutex;std::condition_variable changed;
@@ -171,26 +173,27 @@ struct DiscordPresence::Impl {
     }
     void run() {
         Connection connection;
-        std::array<char,max_payload+8> input{};unsigned received=0,sent=0,observed=0;
+        std::array<char,max_payload+8> input{};unsigned received=0;
+        const char* sent=nullptr;
         std::uint64_t sequence=0;std::string pending;
         auto next_connect=Clock::time_point{},next_update=Clock::time_point{},handshake_deadline=Clock::time_point{};
         bool ready=false;
-        auto started=std::time(nullptr);
-        const auto activity=[&](unsigned value) {
+        std::time_t started=0;
+        const auto activity=[&](const char* value) {
             const auto body=value?std::format("{{\"type\":0,\"details\":{},\"assets\":{{\"large_image\":{},\"large_text\":\"Burnout 2 - Point of Impact\"}},\"timestamps\":{{\"start\":{}}}}}",
-                json(value&4?"Adjusting settings":value&2?"In game":"Ready to play"),json(presence_icon),started):"null";
+                json(value),json(presence_icon),started):"null";
             pending=std::to_string(++sequence);
             return connection.frame(1,std::format("{{\"cmd\":\"SET_ACTIVITY\",\"args\":{{\"pid\":{},\"activity\":{}}},\"nonce\":{}}}",connection.pid(),body,json(pending)));
         };
-        const auto disconnect=[&] {connection.close();received=sent=0;ready=false;pending.clear();next_connect=Clock::now()+retry_delay;};
+        const auto disconnect=[&] {connection.close();received=0;sent=nullptr;ready=false;pending.clear();next_connect=Clock::now()+retry_delay;};
         while(!stopping.load(std::memory_order_relaxed)) {
             const auto value=desired.load(std::memory_order_relaxed);
             const auto now=Clock::now();
-            if(value && (!observed || ((value&2) && !(observed&2)))) started=std::time(nullptr);
+            if(value && !started) started=std::time(nullptr);
             if(!value) {
-                if(ready) activity(0);
+                if(ready) activity(nullptr);
                 if(connection.valid()) disconnect();
-                status=Status::disabled;next_connect={};
+                status=Status::disabled;next_connect={};started=0;
             } else if(!connection.valid() && now>=next_connect) {
                 if(connection.open() && connection.frame(0,std::format("{{\"v\":1,\"client_id\":{}}}",json(application)))) {
                     status=Status::connecting;handshake_deadline=now+retry_delay;
@@ -221,27 +224,26 @@ struct DiscordPresence::Impl {
                     else {disconnect();status=Status::waiting;}
                 }
             }
-            observed=value;
             std::unique_lock lock(mutex);
             const auto wake=[&]{return stopping.load(std::memory_order_relaxed) || desired.load(std::memory_order_relaxed)!=value;};
             if(value) changed.wait_for(lock,std::chrono::milliseconds(100),wake);
             else changed.wait(lock,wake);
         }
-        if(ready) activity(0);
+        if(ready) activity(nullptr);
     }
 };
 DiscordPresence::DiscordPresence(std::string_view application):impl_(std::make_unique<Impl>(application)) {}
 DiscordPresence::~DiscordPresence()=default;
-void DiscordPresence::update(bool enabled,bool playing,bool settings) {
+void DiscordPresence::update(bool enabled,const Xbox* game) {
     auto& state=*impl_;
     if(enabled && !state.configured) {state.status=Status::unconfigured;return;}
-    const auto value=enabled?(1U|(playing?2U:0U)|(settings?4U:0U)):0U;
+    const auto value=enabled && game?game->activity():nullptr;
     if(state.desired.load(std::memory_order_relaxed)==value) {
         if(!enabled && state.status==Status::unconfigured) state.status=Status::disabled;
         return;
     }
     {std::lock_guard lock(state.mutex);state.desired.store(value,std::memory_order_relaxed);}
-    if(enabled && !state.worker.joinable()) state.worker=std::thread([&state]{state.run();});
+    if(value && !state.worker.joinable()) state.worker=std::thread([&state]{state.run();});
     state.changed.notify_one();
 }
 std::string_view DiscordPresence::status() const {

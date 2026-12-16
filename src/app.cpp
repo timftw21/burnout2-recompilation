@@ -1031,7 +1031,7 @@ struct App {
             if(controls->capture) {controls->capture=false;capture_frame();}
         }
         input->capture_keyboard(show_settings);input->update();update_controller_binding();
-        discord.update(presence_allowed && settings.discord_presence,playing,show_settings);
+        discord.update(presence_allowed && settings.discord_presence,game);
         if(performance.active()) {
             if(performance.resources_due()) {
                 PerfScope overhead(&performance,PerfPhase::diagnostics);const auto r=renderer->resources();
@@ -1405,8 +1405,8 @@ struct App {
                         setting_help("Displays the game and display frame rates in the upper-right corner.");
                         ImGui::Spacing();ImGui::SeparatorText("DISCORD");
                         changed|=ImGui::Checkbox("Discord Rich Presence",&settings.discord_presence);
-                        setting_help("Shares your game activity and elapsed time with Discord while its desktop app is running. Turning this off clears the activity.");
-                        if(settings.discord_presence) disabled_text("%s",discord.status().data());
+                        setting_help("Shares your current game mode and elapsed time with Discord while its desktop app is running. Turning this off clears the activity.");
+                        if(settings.discord_presence && game) disabled_text("%s",discord.status().data());
                         break;
                     }
                     case 2: {

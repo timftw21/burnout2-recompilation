@@ -96,7 +96,7 @@ support is still being tested.
 - Texture pack installation from Settings and sandboxed Lua 5.5 scripting with
   supported gameplay events.
 - Optional automatic muting when the game loses focus.
-- Optional Discord Rich Presence with the project's icon and elapsed time.
+- Optional Discord Rich Presence with the current game mode, elapsed time and the project's icon.
 
 ### What still needs work
 
