@@ -31,17 +31,17 @@ void title_hud_widget(Cpu& cpu,Memory& memory) {
     }
 }
 float title_outline_x(const Cpu& cpu,float x) {
-    // The widescreen HUD correction narrows a node's width factor (0.75, ultrawide 4/7). The outlined-text routines
-    // derive their copy offsets from it: 1.2 guest pixels became 0.9. At one host pixel per guest pixel that can miss
-    // every host pixel centre beside a glyph edge, so a glyph loses its outline on one side at some positions; the
-    // original offset is no softer than the 4:3 game. Widen the offset to the original only as far as needed to resolve
-    // at this resolution scale: a floor of 1/s + 1/2 guest pixels (1.5 at 1x, 1.0 at 2x, 0.83 at 3x), never beyond the
-    // original offset. Offsets that already resolve, and text outside a corrected node, are untouched.
+    // Widescreen can shrink an outline below one guest pixel. Fractional
+    // offsets can then cover different columns on either side of the glyph.
+    // Round the distance up to a whole render pixel before restoring the sign,
+    // without widening past the original offset or moving the glyph itself.
     const auto draw=cpu.hud_layout?cpu.hud_layout->draw_scale:1.0f;
-    if(!(draw>0) || draw>=1 || !std::isfinite(x) || x==0) return x;
+    const auto magnitude=std::fabs(x);
+    if(!(draw>0) || draw>=1 || !std::isfinite(x) || magnitude>=1) return x;
     // Called inside the x87 operand sequence: SSE only, with the host's default rounding.
     const auto mxcsr=_mm_getcsr();_mm_setcsr(0x1F80);
-    const auto magnitude=std::fabs(x),resolved=1/std::max(1.0f,cpu.hud_layout->pixel_scale)+0.5f;
+    const auto scale=std::max(1.0f,cpu.hud_layout->pixel_scale);
+    const auto resolved=std::ceil(magnitude*scale)/scale;
     const auto result=std::copysign(std::min(magnitude/draw,std::max(magnitude,resolved)),x);
     _mm_setcsr(mxcsr);
     return result;

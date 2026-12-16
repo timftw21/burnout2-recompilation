@@ -32,11 +32,13 @@ std::string type(unsigned bits) {
     if (bits != 8 && bits != 16 && bits != 32) throw std::runtime_error("Unsupported operand width");
     return std::format("std::uint{}_t", bits);
 }
-// Original x87 operands (m32) where the outlined-text routines that add each copy's offset to the glyph positions
-// themselves read the horizontal offset: the stored value (flipped per pass) loaded in 217E0 and 28140, and the stored
-// value that the four-pass loops of the gauge and meter text routines multiply by a sign.
+// Original x87 reads of the horizontal outline offset. In 217E0 the label
+// loads [esp+0x14] at 2199C and the time adds it to the row's right edge at
+// 21A85 before laying out the digits from right to left.
 constexpr std::pair<std::uint32_t,std::string_view> outline_operands[]={
-    {0x2199C,"D9442414"},{0x28237,"D9442410"},{0x246F2,"D84C242C"},{0x249C1,"D84C242C"},{0x24D3F,"D84C242C"},
+    {0x2199C,"D9442414"},{0x21A85,"D8442414"},{0x28237,"D9442410"},
+    // Gauge and meter loops multiply the stored offset by a sign.
+    {0x246F2,"D84C242C"},{0x249C1,"D84C242C"},{0x24D3F,"D84C242C"},
     {0x2565E,"D84C245C"},{0x25C66,"D84C2430"},{0x25F5B,"D84C2430"},{0x262D8,"D84C2430"}
 };
 bool outline_operand(std::uint32_t address) {
@@ -1409,10 +1411,10 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
         emitter.labels.insert(gate.address);emitter.labels.insert(gate.target);
     }
     if(function.instructions.contains(0x11036)) emitter.labels.insert(0x11144);
+    // batchable_x87 already keeps these operands separate from fused runs.
     for(const auto& [address,bytes]:outline_operands) if(const auto found=function.instructions.find(address);found!=function.instructions.end()) {
         if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=bytes)
             throw std::runtime_error("Outline offset operand signature changed");
-        emitter.labels.insert(address);
     }
     for(const auto& [address,bytes]:presentation_sites) if(const auto found=function.instructions.find(address);found!=function.instructions.end()) {
         if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=bytes)

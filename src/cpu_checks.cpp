@@ -1706,18 +1706,16 @@ unsigned check_presentation(Memory& memory) {
         }
     }
     {
-        // The widescreen HUD correction narrows a text node's width factor, and every outlined-text routine derives
-        // its copy offsets from it: 1.2 guest pixels become 0.9, which can miss every host pixel centre beside a glyph
-        // edge. Corrected nodes widen the offset to a floor of 1/s + 1/2 guest pixels at resolution scale s, never
-        // beyond the original offset; offsets that already resolve and other text are untouched.
+        // Widescreen outlines narrower than one guest pixel round outwards to
+        // whole render pixels on both sides, up to the original outline width.
         HudLayout layout;Cpu text;text.hud_layout=&layout;
         const auto rule=[&](float draw,float pixel,float x) {layout.draw_scale=draw;layout.pixel_scale=pixel;return title_outline_x(text,x);};
         const auto close=[](float actual,double expected) {return std::abs(double(actual)-expected)<1e-5;};
         require(rule(1,1,0.9f)==0.9f && rule(1,3,-0.9f)==-0.9f && rule(1,2,0)==0,"Uncorrected outlined text changed its outline offset");
         struct Case {float draw,pixel;double base,expected;};
         // x is the corrected offset base * draw. Base 1.2 is the label/score outline, base 1.0 the gauge text.
-        for(const auto sample:std::array<Case,12>{{{0.75f,1,1.2,1.2},{0.75f,2,1.2,1.0},{0.75f,3,1.2,0.9},{0.75f,1,1.0,1.0},{0.75f,2,1.0,1.0},
-                {0.75f,3,1.0,5.0/6},{4.f/7,1,1.2,1.2},{4.f/7,2,1.2,1.0},{4.f/7,3,1.2,5.0/6},{4.f/7,1,1.0,1.0},{4.f/7,2,1.0,1.0},{4.f/7,3,1.0,5.0/6}}}) {
+        for(const auto sample:std::array<Case,12>{{{0.75f,1,1.2,1.0},{0.75f,2,1.2,1.0},{0.75f,3,1.2,1.0},{0.75f,1,1.0,1.0},{0.75f,2,1.0,1.0},
+                {0.75f,3,1.0,1.0},{4.f/7,1,1.2,1.0},{4.f/7,2,1.2,1.0},{4.f/7,3,1.2,1.0},{4.f/7,1,1.0,1.0},{4.f/7,2,1.0,1.0},{4.f/7,3,1.0,2.0/3}}}) {
             const auto x=float(sample.base*sample.draw);
             require(close(rule(sample.draw,sample.pixel,x),sample.expected) && close(rule(sample.draw,sample.pixel,-x),-sample.expected),
                 std::format("Corrected outline offset {} at correction {} and scale {} became {}, expected {}",
@@ -1730,7 +1728,7 @@ unsigned check_presentation(Memory& memory) {
             rule(0.75f,2,-std::numeric_limits<float>::infinity())==-std::numeric_limits<float>::infinity(),"Degenerate outline offsets changed");
         require(rule(0,2,0.9f)==0.9f && rule(-1,2,0.9f)==0.9f && rule(1,2,0.9f)==0.9f && rule(1.5f,2,0.9f)==0.9f &&
             rule(std::numeric_limits<float>::quiet_NaN(),2,0.9f)==0.9f,"An invalid HUD correction changed outline offsets");
-        require(close(rule(0.75f,0,0.9f),1.2) && close(rule(0.75f,std::numeric_limits<float>::quiet_NaN(),0.9f),1.2),"An invalid resolution scale was not treated as 1x");
+        require(close(rule(0.75f,0,0.9f),1.0) && close(rule(0.75f,std::numeric_limits<float>::quiet_NaN(),0.9f),1.0),"An invalid resolution scale was not treated as 1x");
         text.hud_layout=nullptr;
         require(title_outline_x(text,0.9f)==0.9f,"Text without a HUD layout changed its outline offset");
         text.hud_layout=&layout;
@@ -1755,8 +1753,8 @@ unsigned check_presentation(Memory& memory) {
         for(const auto routine:{Routine{0xBFE70,0xC2700,object},Routine{0xC0080,0xC29F0,object},Routine{0x1E7D0,0xC2700,counter}}) {
             struct Native {float draw,pixel,width,base;double offset;};
             // Uncorrected nodes keep base*width; corrected ones (0.75, ultrawide 4/7) follow the rule above.
-            for(const auto sample:std::array<Native,9>{{{1,1,1.f,1.2f,1.2},{1,3,0.75f,1.2f,0.9},{0.75f,1,0.75f,1.2f,1.2},{0.75f,2,0.75f,1.2f,1.0},
-                    {0.75f,3,0.75f,1.2f,0.9},{0.75f,3,0.75f,1.0f,5.0/6},{4.f/7,1,4.f/7,1.2f,1.2},{4.f/7,2,4.f/7,1.2f,1.0},{4.f/7,3,4.f/7,1.2f,5.0/6}}}) {
+            for(const auto sample:std::array<Native,9>{{{1,1,1.f,1.2f,1.2},{1,3,0.75f,1.2f,0.9},{0.75f,1,0.75f,1.2f,1.0},{0.75f,2,0.75f,1.2f,1.0},
+                    {0.75f,3,0.75f,1.2f,1.0},{0.75f,3,0.75f,1.0f,1.0},{4.f/7,1,4.f/7,1.2f,1.0},{4.f/7,2,4.f/7,1.2f,1.0},{4.f/7,3,4.f/7,1.2f,1.0}}}) {
                 layout.draw_scale=sample.draw;layout.pixel_scale=sample.pixel;memory.store(node+8,bits(sample.width));
                 memory.store(object+0xC,bits(sample.base));memory.store(counter+0xC,bits(sample.base));
                 text.registers[esp]=outline_stack;memory.store<std::uint32_t>(outline_stack,0xABCDEF00);
