@@ -22,13 +22,16 @@ I'll try to respond in a timely manner. This is an independent fan project, unaf
 Yes, AI (Codex) assisted in the development of this project. No, this project was not blindly thrown together.
 If you're skeptical, I implore you to try the recompilation for yourself. I take quality control quite seriously!👀
 
-## What's new in 1.17.1
+## What's new in 1.17.5
 
-- **Save profiles.** The Load/Save menu now finds later profiles when an earlier
-  slot is occupied. This also fixes autosave failures for those profiles.
-  Existing saves need no conversion.
-- **Save compatibility.** Saving now works when the system can resize a file
-  but cannot reserve disk space in advance.
+- **Higher resolutions.** Choose 5× (3200 × 2400) or 6× (3840 × 2880) internal resolution.
+- **Discord Rich Presence** now shows the game mode you're playing.
+- **CRT TV filter.** In Graphics, set **Display filter** to **CRT TV** for scanlines,
+  an RGB grille and gentle screen curvature.
+- **32:9 support.** Choose **Super ultrawide (32:9)** in Graphics for a wider camera view.
+- **Fullscreen fix.** Displays wider than 4096 pixels no longer cause a crash
+  when you enter fullscreen or restart with fullscreen enabled.
+- **HUD text.** Outlines on race times and other text are more even at 16:9, 21:9 and 32:9.
 
 Coming from a source build? See [Updating between releases](#updating-between-releases)
 to keep your saves. Your own USA or European Xbox XISO is required. Game files are not included.
@@ -82,6 +85,7 @@ support is still being tested.
   and edge placement.
 - Adjustable camera FOV from 50% to 150%, with the original view at 100%.
 - Optional MSAA or FXAA antialiasing and anisotropic filtering up to 16×.
+- Optional CRT TV display filter with scanlines, an RGB grille and screen curvature.
 - Optional ambient occlusion with adjustable quality and strength.
 - Optional Windows HDR output with adjustable image and highlight brightness.
 - Imported custom music through the original Music Selection menu, with a saved
@@ -159,9 +163,9 @@ leave the compatibility-tool override off. Steam Deck support is experimental.
 You need macOS 15 Sequoia or newer and a Mac with a Metal 3 GPU.
 
 1. On an M-series Mac, download [Burnout2-macOS-AppleSilicon.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-AppleSilicon.dmg).
-   On an Intel Mac, [build 1.17.1 from source](BUILDING.txt) for the save fixes.
+   On an Intel Mac, [build 1.17.5 from source](BUILDING.txt) for the latest changes.
    The [1.16.0 Intel DMG](https://github.com/timftw21/burnout2-recompilation/releases/download/v1.16.0/Burnout2-macOS-Intel.dmg)
-   is still available and predates this hotfix.
+   is still available, but lacks the save fixes from 1.17.1 and the changes in 1.17.5.
 2. Open it and drag **Burnout 2 Recompilation** to **Applications**.
 3. Open the app. The app is not notarized by Apple, so macOS blocks the first
    launch: open **System Settings → Privacy & Security**, click **Open Anyway**
