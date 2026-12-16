@@ -163,7 +163,7 @@ struct Preferences {
             }
             else if(key=="show_fps") show_fps=value=="1";
             else if(key=="refresh_rate") {if(value=="0") refresh_rate=0;else number(refresh_rate,30,1000);}
-            else if(key=="resolution_scale") number(resolution_scale,1,4);
+            else if(key=="resolution_scale") number(resolution_scale,1,max_resolution_scale);
             else if(key=="antialiasing") number(antialiasing,0,6);
             else if(key=="ambient_occlusion") number(ambient_occlusion,0,3);
             else if(key=="ambient_occlusion_strength") number(ambient_occlusion_strength,0,100);
@@ -1470,7 +1470,7 @@ struct App {
                             const auto label=std::format("{}x ({} x {})",settings.resolution_scale,640*settings.resolution_scale,480*settings.resolution_scale);
                             setting_label("Internal resolution");
                             if(ImGui::BeginCombo("##Resolution",label.c_str())) {
-                                for(int scale=1;scale<=4;++scale) {
+                                for(int scale=1;scale<=max_resolution_scale;++scale) {
                                     const auto option=std::format("{}x ({} x {})",scale,640*scale,480*scale);
                                     if(ImGui::Selectable(option.c_str(),settings.resolution_scale==scale)) {settings.resolution_scale=scale;changed=true;}
                                 }
@@ -1758,8 +1758,22 @@ struct App {
             log_message(std::format("MSAA {}x is unavailable on this graphics device. Antialiasing has been set to Off.",1U<<(settings.antialiasing-3)));
             settings.antialiasing=0;settings_dirty=true;
         }
-        renderer->configure(settings.resolution_scale,settings.antialiasing,settings.anisotropy,
-            unsigned(settings.ambient_occlusion),settings.ambient_occlusion_strength/100.0f,settings.hdr_options());
+        // A saved combination can exceed the budget on a different adapter.
+        const auto requested_scale=settings.resolution_scale;
+        for(;;) {
+            try {
+                renderer->configure(settings.resolution_scale,settings.antialiasing,settings.anisotropy,
+                    unsigned(settings.ambient_occlusion),settings.ambient_occlusion_strength/100.0f,settings.hdr_options());
+                break;
+            } catch(const RenderBudgetExceeded&) {
+                if(settings.resolution_scale==1) throw;
+                --settings.resolution_scale;
+            }
+        }
+        if(settings.resolution_scale!=requested_scale) {
+            active_scale=settings.resolution_scale;settings_dirty=true;
+            log_message(std::format("Graphics memory was insufficient for {}x. Internal resolution was reduced to {}x.",requested_scale,active_scale));
+        }
         renderer->clean_hud(settings.clean_hud);
         applied_settings=settings;settings_pending=false;
     }
@@ -1776,6 +1790,10 @@ struct App {
         };
         try {apply(settings);}
         catch(const std::exception& error) {
+            // Moving to an HDR display can make the previous SDR setup exceed
+            // the budget as well. Restore the output that was actually in use.
+            const auto hdr=renderer->hdr_status();
+            if(hdr.available && !hdr.active) applied_settings.hdr=false;
             apply(applied_settings);
             for(auto member:{&Preferences::resolution_scale,&Preferences::antialiasing,&Preferences::anisotropy,
                 &Preferences::ambient_occlusion,&Preferences::ambient_occlusion_strength,&Preferences::aspect_ratio,&Preferences::draw_distance,&Preferences::camera_fov,
@@ -1944,7 +1962,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     FrameRate counter_rate;counter_rate.sample(1);
     for(unsigned frame=1;frame<=60;++frame) counter_rate.sample(1+frame*1000000000ULL/120);
     if(std::abs(counter_rate.value-120)>0.01) throw std::runtime_error("Frame rate counter did not measure 120 FPS");
-    Preferences saved(false);saved.resolution_scale=3;saved.select_refresh_rate(144);saved.show_fps=true;saved.aspect_ratio=2;saved.motion_blur=false;saved.bindings[15]=SDL_SCANCODE_Z;
+    Preferences saved(false);saved.resolution_scale=max_resolution_scale;saved.select_refresh_rate(144);saved.show_fps=true;saved.aspect_ratio=2;saved.motion_blur=false;saved.bindings[15]=SDL_SCANCODE_Z;
     saved.custom_music=true;saved.loop_track=true;saved.mute_on_focus_loss=true;copy_text(saved.music_folder.data(),saved.music_folder.size(),"Music/Custom playlist");
     saved.antialiasing=6;saved.anisotropy=16;saved.ambient_occlusion=3;saved.ambient_occlusion_strength=47;
     saved.hdr=true;saved.hdr_paper_white=240;saved.hdr_peak=800;saved.discord_presence=true;
@@ -1970,7 +1988,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
             throw std::runtime_error("Failed settings publication damaged saved preferences");
         std::filesystem::remove(temporary);
     }
-    if(restored.bindings!=saved.bindings || restored.controller_bindings!=saved.controller_bindings || restored.resolution_scale!=3 || restored.refresh_rate!=144 || !restored.show_fps || restored.aspect_ratio!=2 || restored.motion_blur ||
+    if(restored.bindings!=saved.bindings || restored.controller_bindings!=saved.controller_bindings || restored.resolution_scale!=saved.resolution_scale || restored.refresh_rate!=144 || !restored.show_fps || restored.aspect_ratio!=2 || restored.motion_blur ||
        !restored.custom_music || !restored.loop_track || !restored.mute_on_focus_loss || restored.music_folder!=saved.music_folder || restored.antialiasing!=6 || restored.anisotropy!=16 || restored.ambient_occlusion!=3 || restored.ambient_occlusion_strength!=47 ||
        !restored.skip_intro || !restored.fast_load || restored.clean_hud || restored.draw_distance!=4 || restored.camera_fov!=75 || restored.language!=4 || restored.enabled_mods!=saved.enabled_mods ||
        !restored.hdr || restored.hdr_paper_white!=240 || restored.hdr_peak!=800 || !restored.discord_presence)

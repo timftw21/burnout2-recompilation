@@ -51,6 +51,10 @@ void extent(std::uint32_t width, std::uint32_t height) {
     if (!width || !height || width > 4096 || height > 4096)
         throw std::runtime_error("Image dimensions must be 1..4096");
 }
+void check_resolution_scale(unsigned scale) {
+    if(!scale || scale>max_resolution_scale)
+        throw std::runtime_error(std::format("Internal resolution scale must be between 1 and {}",max_resolution_scale));
+}
 Float4 color(std::uint32_t argb) {
     return {float((argb >> 16) & 255) / 255, float((argb >> 8) & 255) / 255,
             float(argb & 255) / 255, float(argb >> 24) / 255};
@@ -817,12 +821,6 @@ struct Renderer::Impl {
             checked(device->CreatePixelShader(pixel.data(),pixel.size(),nullptr,&layer_simple[i]),"UI layer simple shader");
         }
     }
-    std::unique_ptr<FrameLayers> make_layers(bool readable=false) {
-        const auto& main=targets.at(0);
-        auto result=std::make_unique<FrameLayers>(device.Get(),context.Get(),main.width*resolution_scale,main.height*resolution_scale,samples,stats.shader_compilations,readable);
-        if(result->bytes()>target_limit-target_usage()) throw std::runtime_error("Presentation layers exceed the render-target budget.");
-        prepare_layer_shaders();return result;
-    }
     Float4 program_viewport(const ProgramView& view,bool edge_aligned=false) const {
         // Guest screen coordinates already include a half-pixel origin. Scale
         // geometry around that origin, then add the host's half physical pixel.
@@ -923,7 +921,7 @@ struct Renderer::Impl {
         if(debug) throw std::runtime_error("The D3D11 debug layer is Windows-only; use Vulkan validation on Linux.");
         setenv("DXVK_WSI_DRIVER","SDL3",1);
 #endif
-        if(!scale || scale>4) throw std::runtime_error("Internal resolution scale must be between 1 and 4");
+        check_resolution_scale(scale);
         extent(w, h);
         const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
         D3D_FEATURE_LEVEL level;
@@ -956,12 +954,10 @@ struct Renderer::Impl {
         DXGI_ADAPTER_DESC description{};
         checked(gpu->GetDesc(&description), "Adapter description");
         if(memory_adapter) {
-            // Native-resolution motion and layer histories grow with the image.
-            // Bound them by the adapter's actual budget, with headroom for
-            // textures and driver storage, rather than rejecting a viable scale.
+            // Leave a quarter of the adapter budget for textures and driver storage.
             DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
             if(SUCCEEDED(memory_adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&memory)))
-                target_limit=std::clamp<std::size_t>(memory.Budget/4*3,1024ULL*1024*1024,2048ULL*1024*1024);
+                target_limit=std::max<std::size_t>(target_limit,memory.Budget/4*3);
         }
         adapter = utf8(description.Description);
         if (debug) checked(device.As(&info), "D3D11 debug queue");
@@ -1193,7 +1189,8 @@ Renderer::Renderer(std::uint32_t width, std::uint32_t height, bool warp, bool de
 Renderer::~Renderer() = default;
 void Renderer::reset(unsigned scale) {
     auto& r=*impl_;
-    if(r.recording || !scale || scale>4) throw std::runtime_error("Reset graphics between game sessions with a scale from 1 to 4");
+    check_resolution_scale(scale);
+    if(r.recording) throw std::runtime_error("Reset graphics between game sessions");
     const auto width=r.targets.at(0).width,height=r.targets.at(0).height,previous=r.resolution_scale;
     r.resolution_scale=scale;
     Impl::FrameTarget main;
@@ -1502,7 +1499,8 @@ void Renderer::ambient_occlusion(unsigned quality,float strength) {
 }
 void Renderer::configure(unsigned scale,unsigned quality,unsigned anisotropy,unsigned ao,float strength,HdrSettings hdr_settings) {
     auto& r=*impl_;
-    if(r.recording || !scale || scale>4 || quality>6 || anisotropy>16 || (anisotropy && !std::has_single_bit(anisotropy)) ||
+    check_resolution_scale(scale);
+    if(r.recording || quality>6 || anisotropy>16 || (anisotropy && !std::has_single_bit(anisotropy)) ||
        ao>3 || !std::isfinite(strength) || strength<0 || strength>1)
         throw std::runtime_error("Configure valid graphics enhancements outside submission.");
     if(hdr_settings.paper_white<80 || hdr_settings.paper_white>500 || (hdr_settings.peak && (hdr_settings.peak<200 || hdr_settings.peak>10000)))
@@ -1533,15 +1531,23 @@ void Renderer::configure(unsigned scale,unsigned quality,unsigned anisotropy,uns
     try {
         for(const auto& [id,target]:r.targets) target_bytes+=r.target_size(target.width,target.height,target.color_format);
         const auto& old_feedback=r.targets.at(r.feedback_target);
-        auto required=target_bytes+r.feedback_size(old_feedback.width,old_feedback.height);
+        auto required=target_bytes;
+        if(r.window) {
+            // The settings screen has no race surfaces yet. Allow for the presentation
+            // image, both game buffers, the 256x256 target and six reflection faces.
+            const auto race=3*r.target_size(main.width,main.height)+r.target_size(256,256)
+                +6*r.target_size(128,128,SurfaceColor::rgb565);
+            required=std::max(required,race);
+        }
+        required+=r.feedback_size(old_feedback.width,old_feedback.height);
         if(quality && quality<=3) required+=std::size_t(width)*height*4;
         if(ao) required+=std::size_t(width)*height*20;
         if(hdr) required+=std::size_t(width)*height*8;
-        if(required>r.target_limit) throw std::runtime_error("Render targets exceed the adapter budget; reduce resolution or MSAA.");
+        if(ao || hdr) required+=FrameLayers::required_bytes(width,height,samples,true);
+        if(required>r.target_limit) throw RenderBudgetExceeded();
         if(ao || hdr) {
             r.prepare_layer_shaders();
             layers=std::make_unique<FrameLayers>(r.device.Get(),r.context.Get(),width,height,samples,r.stats.shader_compilations,true);
-            if(layers->bytes()>r.target_limit-required) throw std::runtime_error("Presentation layers exceed the render-target budget.");
         }
         if(ao) occlusion=std::make_unique<FrameAmbientOcclusion>(r.device.Get(),r.context.Get(),width,height,ao,samples,r.stats.shader_compilations);
         if(hdr) next_hdr=std::make_unique<FrameHdr>(r.device.Get(),r.context.Get(),width,height,r.stats.shader_compilations);

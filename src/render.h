@@ -11,6 +11,10 @@ struct ID3D11DeviceContext;
 struct ID3D11SamplerState;
 
 namespace b2 {
+inline constexpr int max_resolution_scale=6;
+struct RenderBudgetExceeded : std::runtime_error {
+    RenderBudgetExceeded():std::runtime_error("Graphics memory budget exceeded. Lower the resolution or antialiasing.") {}
+};
 struct HdrSettings {
     bool enabled=false;
     unsigned paper_white=200,peak=0; // Nits; zero peak uses the display's reported limit.

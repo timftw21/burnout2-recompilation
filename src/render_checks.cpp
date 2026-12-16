@@ -798,7 +798,7 @@ std::string check_render(const std::filesystem::path& directory, bool warp, bool
         growth_check(false,false,1,samples);growth_check(true,false,1,samples);growth_check(false,true,1,samples);
         growth_check(false,false,1,samples,true);growth_check(true,false,1,samples,true);
     }
-    for(unsigned scale=2;scale<=4;++scale) {growth_check(false,false,scale);growth_check(true,false,scale);growth_check(false,true,scale);}
+    for(unsigned scale=2;scale<=max_resolution_scale;++scale) {growth_check(false,false,scale);growth_check(true,false,scale);growth_check(false,true,scale);}
 
     const auto token=[](unsigned mac,unsigned ilu,unsigned input,unsigned constant,unsigned out,bool context,bool final,
                         unsigned at=2,unsigned bt=3,unsigned ct=3,unsigned temporary=0,unsigned mm=0,unsigned im=0) {
@@ -815,7 +815,7 @@ std::string check_render(const std::filesystem::path& directory, bool warp, bool
     for(unsigned i=0;i<4;++i) {program_vertices[i].attributes[0]=screen_positions[i];program_vertices[i].attributes[3]={1,0,0,1};}
     VertexConstants context{};
     ProgramView view; view.subpixel_bias=0;
-    for(unsigned scale=2;scale<=4;++scale) {
+    for(unsigned scale=2;scale<=max_resolution_scale;++scale) {
         if(total++) report+=',';
         const auto name=std::format("internal-resolution-{}x",scale);
         const auto image_path=directory/(name+".png");
@@ -901,7 +901,7 @@ std::string check_render(const std::filesystem::path& directory, bool warp, bool
         if(description.MaxLOD!=0 || description.MipLODBias!=0 || !native.errors().empty())
             throw std::runtime_error("Sampler eviction changed a queued draw or produced graphics validation errors");
     });
-    for(unsigned scale=1;scale<=4;++scale) {
+    for(unsigned scale=1;scale<=max_resolution_scale;++scale) {
         if(total++) report+=',';
         const auto name=std::format("ui-pixel-origin-{}x",scale);const auto image_path=directory/(name+".png");std::string error;
         try {
@@ -926,7 +926,7 @@ std::string check_render(const std::filesystem::path& directory, bool warp, bool
     // frame-377419886700: copy the previous frame with a half-pixel-adjusted
     // rectangle, then darken it using reverse subtraction. Repeated copies
     // must preserve every physical pixel, including all four framebuffer edges.
-    for(unsigned scale=1;scale<=4;++scale) {
+    for(unsigned scale=1;scale<=max_resolution_scale;++scale) {
         if(total++) report+=',';
         const auto name=std::format("transition-framebuffer-copy-{}x",scale);const auto image_path=directory/(name+".png");std::string error;
         try {

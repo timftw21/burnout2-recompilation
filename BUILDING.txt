@@ -940,11 +940,11 @@ Prepare resources before submission. Readback is an explicit offline operation.
 The native tool retains its shader compiler for standalone component diagnostics.
 For shader-bank research, use b2-tool compile-shaders XBE OUTPUT.cpp --replace.
 
-The component suite passed 183 cases on RTX 5060 Ti and WARP with no D3D11
+The component suite passed 286 cases on RTX 5060 Ti and WARP with no D3D11
 warnings, including relocated vertex programs, unused instruction slots and
 mapped alpha output, linear surface coordinates, XRGB/ARGB alpha kill and
 GPU cubemap face updates, shadow clear aliases, distant texture sampling,
-scaled UI alignment and repeated framebuffer copies/fades at 1x through 4x.
+scaled UI alignment and repeated framebuffer copies/fades at 1x through 6x.
 Framebuffer fading handles both texture modulation and the game's texture-RGB /
 vertex-alpha blend. Animated-text checks use the captured blend with zero stored
 alpha at 60/144/360 Hz, 1x/3x resolution and single-sample/4x MSAA rendering.
@@ -1042,7 +1042,7 @@ of generating fixtures. Import preserves recording levels; built-in and imported
 music share the native volume and headroom controls. The user confirmed in-game
 selection and playback; all further in-game checking remains manual.
 
-Graphics has Widescreen (16:9), V-sync, fullscreen and internal resolution (1x-4x).
+Graphics has Widescreen (16:9), V-sync, fullscreen and internal resolution (1x-6x).
 V-sync defaults off for new installations. At the monitor's refresh rate it
 follows the display queue; lower selected rates retain their cap. Existing saved
 preferences retain their selected value.
@@ -1057,8 +1057,11 @@ Resolution scales colour/depth/feedback targets and raster/scissor rectangles;
 guest coordinates, texture addresses and gameplay are unchanged. Vertex mapping
 keeps the host half-pixel origin independent of scale. Changes during play resize
 the existing targets, preserving their colour, depth, stencil and feedback.
-Diagnostic readback storage is allocated only
-on request. The render-target budget accounts for scale and stays bounded.
+Diagnostic readback storage is allocated only on request. The renderer checks
+the estimated memory for a race before applying graphics changes, including
+MSAA, ambient occlusion and HDR. If a change exceeds the graphics memory budget,
+the previous settings stay active. If saved settings exceed the budget at
+startup, the game selects the highest lower scale that fits and logs the change.
 Enhancements follows Graphics and offers antialiasing Off/FXAA Low/Medium/High/MSAA 2x/4x/8x
 and anisotropic filtering Original/Off (1x)/2x/4x/8x/16x. Both save automatically
 and apply during play. Defaults preserve the original single-sample

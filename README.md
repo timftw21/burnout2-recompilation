@@ -77,7 +77,7 @@ support is still being tested.
 - Gamepad and keyboard input.
 - Saved settings for display, audio and controls, with refresh rates from 60 Hz
   through **Unlimited**. High-refresh gameplay and menus keep normal game speed.
-- Custom keyboard and controller bindings, and 1×–4× internal resolution.
+- Custom keyboard and controller bindings, and 1×–6× internal resolution.
 - Native 16:9 and ultrawide 21:9 cameras with the HUD's original proportions
   and edge placement.
 - Adjustable camera FOV from 50% to 150%, with the original view at 100%.

@@ -21,7 +21,13 @@ FrameLayers::Images FrameLayers::history(ID3D11Device* device,unsigned width,uns
     }
     return images;
 }
-FrameLayers::FrameLayers(ID3D11Device* device,ID3D11DeviceContext* context,unsigned width,unsigned height,unsigned samples,std::uint64_t& compilations,bool readable):context_(context) {
+std::size_t FrameLayers::required_bytes(unsigned width,unsigned height,unsigned samples,bool readable) {
+    // The four UI targets use two RGBA16F and two RGBA8 images per sample.
+    const auto copies=samples+(samples>1 && readable?1U:0U);
+    return std::size_t(width)*height*(frame_color_bytes+24*copies);
+}
+FrameLayers::FrameLayers(ID3D11Device* device,ID3D11DeviceContext* context,unsigned width,unsigned height,unsigned samples,std::uint64_t& compilations,bool readable)
+    :context_(context),bytes_(required_bytes(width,height,samples,readable)) {
     const auto vertex=shader_binary(ShaderKind::display_vertex),pixel=shader_binary(samples>1?ShaderKind::layer_begin_ms:ShaderKind::layer_begin);
     compilations+=unsigned(vertex.compiled)+unsigned(pixel.compiled);
     checked_flow(device->CreateVertexShader(vertex.bytes.data(),vertex.bytes.size(),nullptr,&vertex_),"UI layer initialization vertex shader");
@@ -31,19 +37,18 @@ FrameLayers::FrameLayers(ID3D11Device* device,ID3D11DeviceContext* context,unsig
     D3D11_DEPTH_STENCIL_DESC depth{};depth.DepthFunc=D3D11_COMPARISON_ALWAYS;
     depth.FrontFace=depth.BackFace={D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_COMPARISON_ALWAYS};
     checked_flow(device->CreateDepthStencilState(&depth,&depth_),"UI layer initialization depth state");
-    if(samples==1) {images_=history(device,width,height,true);bytes_=std::size_t(width)*height*(frame_color_bytes+24);return;}
+    if(samples==1) {images_=history(device,width,height,true);return;}
     D3D11_TEXTURE2D_DESC image{};image.Width=width;image.Height=height;image.MipLevels=image.ArraySize=1;
     image.SampleDesc.Count=1;image.Format=frame_color_format;image.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-    checked_flow(device->CreateTexture2D(&image,nullptr,&images_.textures[0]),"Scene before UI");
-    checked_flow(device->CreateShaderResourceView(images_.textures[0].Get(),nullptr,&images_.views[0]),"Scene before UI view");
-    bytes_=std::size_t(width)*height*frame_color_bytes;
-    if(readable) {images_=history(device,width,height,false);bytes_+=std::size_t(width)*height*24;}
+    if(readable) images_=history(device,width,height,false);
+    else {
+        checked_flow(device->CreateTexture2D(&image,nullptr,&images_.textures[0]),"Scene before UI");
+        checked_flow(device->CreateShaderResourceView(images_.textures[0].Get(),nullptr,&images_.views[0]),"Scene before UI view");
+    }
     image.BindFlags=D3D11_BIND_RENDER_TARGET;image.SampleDesc.Count=samples;
     for(unsigned i=0;i<basis_count;++i) {
         image.Format=i<2?DXGI_FORMAT_R16G16B16A16_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM;
-        const auto pixel_bytes=i<2?8U:4U;
         checked_flow(device->CreateTexture2D(&image,nullptr,&multisample_[i]),"Multisample UI layer");
-        bytes_+=std::size_t(width)*height*pixel_bytes*samples;
         checked_flow(device->CreateRenderTargetView(multisample_[i].Get(),nullptr,&images_.targets[i]),"UI layer target");
     }
 }

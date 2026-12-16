@@ -26,6 +26,7 @@ public:
         std::array<Ptr<ID3D11RenderTargetView>,basis_count> targets;
     };
     static Images history(ID3D11Device*,unsigned width,unsigned height,bool render_targets);
+    static std::size_t required_bytes(unsigned width,unsigned height,unsigned samples,bool readable);
     FrameLayers(ID3D11Device*,ID3D11DeviceContext*,unsigned width,unsigned height,unsigned samples,std::uint64_t& compilations,bool readable=false);
     void begin(ID3D11Texture2D*,ID3D11ShaderResourceView*,float uniform_alpha=-1);
     void invalidate() {valid_=false;}
