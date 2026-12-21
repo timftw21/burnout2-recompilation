@@ -415,7 +415,7 @@ https://raw.githubusercontent.com/Cxbx-Reloaded/Cxbx-Reloaded/master/src/core/hl
 Validation: release rebuild succeeded; 74 native binding checks, 54 spatial
 cases/1000 original calculations, 64 audio cases and the existing CPU suite
 pass. All twelve WMA tracks pass the logged stop operation after 96000 mixed
-frames each. Reports are under build/checks/crash-stream-flush (binding results
+frames each. Reports are under build/evidence/audio/crash-stream-flush (binding results
 in bindings-final). The user must verify the live race transition separately.
 
 Live SFX crackling investigation (2026-10-10, incomplete)
@@ -491,7 +491,7 @@ Release rebuild succeeds. Both new frozen captures replay 96000 frames with no
 failures. Existing diagnostics pass 67 audio cases with capture, 65 effects,
 54 spatial cases / 1000 original calculations, 74 bindings, 52 CPU cases and
 all twelve original WMA tracks. Evidence and native replay files are ignored
-under build/checks/sfx-crackle. Live listening remains the user's manual check.
+under build/evidence/audio/sfx-crackle. Live listening remains the user's manual check.
 
 Engine loudness: original speaker-level mapping (2026-10-11)
 
@@ -525,7 +525,7 @@ those overrides. Default headroom therefore does not explain this scene.
 The verified original stereo encoder at 5C0058 also uses unity front and
 sqrt(0.5) centre/surround coefficients; stereo folding is not the cause.
 
-Bounded native evidence under build/checks/engine-volume includes disassembly
+Bounded native evidence under build/evidence/audio/engine-volume includes disassembly
 of the original functions and small original DSP firmware ranges. A standalone
 diagnostic executes the unchanged generated 232FED function with the original
 stereo levels: its front/rear hardware volumes are 385/4095 (rear mute).
@@ -562,7 +562,7 @@ destination at settings +B0. At 22DB4B it releases the preceding destination;
 231D69 calls the new destination's AddRef through vtable +4. Settings destruction
 22E9FB checks +B0 and calls 22DADD(null) to release that ownership. Stream API
 22E694 reaches the same path. Bounded native disassembly is preserved under
-build/checks/audio-pops-20261018; analysis used no whole-image binary scan.
+build/evidence/audio/audio-pops-20261018; analysis used no whole-image binary scan.
 
 Both native output setters previously omitted those references. Releasing a
 still-routed destination could therefore destroy it while sources continued.
@@ -652,7 +652,7 @@ The corrected isolated write-watch run reaches main, loads 57 buffers and five
 effects, and completes its 200-million-checkpoint budget without the corrupt
 write or an audio error. It uses SDL dummy audio, separate storage, no visible
 game window and no gameplay benchmark. Owned debugger/game/build workers exit.
-Evidence and native analysis stay under build/checks/audio-pop-capture-20261018.
+Evidence and native analysis stay under build/evidence/audio/audio-pop-capture-20261018.
 A fresh game launch is required to load sound data without the overwrite.
 
 Music volume and pause shortcuts (2026-10-19)
@@ -678,7 +678,7 @@ arguments and calling conventions. Existing audio binding checks exercise
 audible attenuation, full mute, restoration, pause with a pending packet and
 resume, alongside the existing asynchronous stop and stream-reuse checks.
 Bounded original analysis and before/after results remain in
-build/checks/music-controls-20261019.
+build/evidence/audio/music-controls-20261019.
 
 Release rebuild and offline checks pass: 155 native audio binding cases,
 54 spatial cases/1000 calculations, 77 audio cases, 67 effects checks,
@@ -727,7 +727,7 @@ that is not a measurement of the tire/drifting cue by itself.
 The newest frame is the title-screen driving demo; it does not establish the
 reported drifting balance during a race. Diagnostic C++,
 JSON and scene/engine/other-sfx WAVs stay under
-build/checks/audio-balance-20261026; original captures remain unchanged.
+build/evidence/audio/audio-balance-20261026; original captures remain unchanged.
 
 No new balance defect is established by this evidence, so production gains
 remain unchanged. Existing console HRTF approximations and the lack of an

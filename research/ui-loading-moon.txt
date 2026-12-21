@@ -30,7 +30,7 @@ on Start/Restart. Loading duration still includes actual reads and preparation.
 
 Source evidence: bounded native decoding of ADE20..AE1CF and loading state
 machines at 80150, 93070 and C93C0. Private outputs and diagnostics are in
-build/checks/ui-loading-moon. End-to-end loading speed requires an in-game check.
+build/evidence/ui/ui-loading-moon. End-to-end loading speed requires an in-game check.
 
 HUD and menu artwork
 
@@ -131,7 +131,7 @@ preparation calls per original atlas (median, milliseconds):
   Sum               275.832     26.8832
 The after measurement includes all 54 additional glyphs. This measures texture
 preparation, not game FPS, total loading time or GPU upload. Private measurements,
-original glyph bounds and rendered atlases are under build/checks/clean-hud.
+original glyph bounds and rendered atlases are under build/evidence/ui/clean-hud.
 
 The updated Release executable built successfully. Hidden window diagnostics
 passed the enabled default and both enabled/disabled save/load paths, without
@@ -182,7 +182,7 @@ textures. Font, parts and buttons use 5.3125, 10.625 and 5.3125 MiB respectively
 including their four mip levels (21.25 MiB total). There is no added draw or
 shader, runtime compilation, per-frame image generation, or new dependency.
 Private previews, source-color fitting and diagnostics are in
-build/checks/ui-outlines. The fitting scripts are research only; the build and
+build/evidence/ui/ui-outlines. The fitting scripts are research only; the build and
 shipping game use the fixed C++ vector/color descriptions and need no scripts.
 
 Follow-up validation: Release build succeeded. All 262 existing renderer cases
@@ -219,7 +219,7 @@ the D3D descriptor at +0x34, packed format at +0x44 and the payload offset at
 descriptor+4. Only each indicated 32768-byte payload was then read. Headers,
 pointer bounds, dimensions, format and hashes were checked; there was no whole
 disc binary scan. The front-end RCF headers do not contain a speedo entry.
-Private per-car offsets, hashes and source previews: build/checks/ui-gauges.
+Private per-car offsets, hashes and source previews: build/evidence/ui/ui-gauges.
 
 Distinct original speedo SHA-1 hashes and cars:
 536A679F312C33E997C87E5833D7333C37AFED88 classic, gangsta
@@ -297,7 +297,7 @@ The previous outlines approximated several authored details incorrectly:
   the fill is clipped to the interior and the border joins continuously. Bottom
   chrome has constant brightness, instead of inheriting the upper rim's fade.
 
-Private diagnostics remain under build/checks/ui-gauges, including the previous
+Private diagnostics remain under build/evidence/ui/ui-gauges, including the previous
 comparison, corrected 16-variant sheet and gauges-corrected-comparison.png. These
 compare the actual renderer's original and replacement textures at the same size.
 At source scale, mean absolute RGB differences on gray 40 decreased for all
@@ -387,7 +387,7 @@ Clean HUD now clamps negative opacity to zero at the verified C1306 draw
 boundary, after interpolation. It changes only the temporary draw parameters,
 preserving node lifetime, source animation, glyph geometry, queue order and
 all outline passes. Disabled Clean HUD retains the original behavior. Private
-decode evidence and offline previews are under build/checks/ui-wreaths.
+decode evidence and offline previews are under build/evidence/ui/ui-wreaths.
 
 Final release build passed. A private native probe executes the compiled C1210
 queue, BFE70 outlined text and C20E0 packing routines with overlapping large and
@@ -449,7 +449,7 @@ reset. Disabled gauge renders are byte-identical to the previous originals;
 accepted parts/buttons are byte-identical too. Altered hashes are rejected.
 Seven-call upload-preparation medians on Ryzen 5 5600X: gauges 40.410..59.773 ms,
 boost 34.767 ms, font 21.739 ms, parts 18.117 ms, buttons 17.379 ms. Cached memory
-and per-frame paths are unchanged. Private evidence is in build/checks/hud-review.
+and per-frame paths are unchanged. Private evidence is in build/evidence/ui/hud-review.
 No game boot, computer use or gameplay benchmark was performed.
 
 Gauge alignment, punctuation outlines and top crop, 2026-10-23
@@ -499,7 +499,7 @@ the corrected slots and removed unused lights. Disabled gauge output and all
 four other recognized atlases (font, parts, buttons, boost) are byte-identical
 to the prior accepted renders in both modes. Cached texture sizes are unchanged.
 Evidence, original-byte reads and inspected native before/after renders are
-under build/checks/hud-followup. No game boot, computer use or gameplay benchmark
+under build/evidence/ui/hud-followup. No game boot, computer use or gameplay benchmark
 was performed.
 
 Single-dial crop coverage correction, 2026-10-23
@@ -526,7 +526,7 @@ only its first two vertices' top Y/V change (Y 316.745361 to 312.770203;
 V 4 to 0 source texels). All other generated vertex bytes, including needles,
 remain identical. An inspected D3D11 close-up reproduces the flat crop and
 shows the restored rounded top. No graphics errors or shader compilation.
-All 52 CPU check groups still pass. Evidence: build/checks/gauge-crop.
+All 52 CPU check groups still pass. Evidence: build/evidence/ui/gauge-crop.
 
 Clean HUD rim, vanilla outline and upload follow-up (2026-10-24)
 ---------------------------------------------------------------
@@ -553,7 +553,7 @@ of 835.159 ms before and 774.328 ms after (7.28% less generation time).
 The final rim variant totals 774.155 ms. This measures upload-time generation,
 not game FPS. Texture formats, mip count and resident texture bytes are
 unchanged; generation still happens only during cached atlas upload.
-Evidence: build/checks/render-followup-20261024/ui-*.jsonl, rim-comparison.png,
+Evidence: build/evidence/rendering/render-followup-20261024/ui-*.jsonl, rim-comparison.png,
 punctuation-vanilla.png, punctuation-clean.png and hud-*.txt.
 
 Font symbols and trophy selection (2026-10-24)
@@ -583,7 +583,7 @@ pass. Original C1210 text callbacks exercise all four symbols separately and
 together at three sizes, including upright and italic rendering. All fifteen
 generated vertex streams are identical with Clean HUD on/off, and both rendered
 images report zero graphics errors. Inspected original/redrawn atlas crops and
-native text images are under build/checks/trophy-glyphs-20261024. Release build
+native text images are under build/evidence/achievements/trophy-glyphs-20261024. Release build
 and all 52 CPU diagnostic groups pass. No gameplay benchmark was performed.
 
 Remaining font symbols (2026-10-27)
@@ -609,7 +609,7 @@ against the previous implementation finds changes only within the added symbol
 rectangles or blocks intersecting them. Earlier lettering/digits and other atlas
 content remain intact. Preparation still occurs only at cached texture upload.
 Private source inventories, original/redrawn comparisons and native verification
-are under build/checks/remaining-symbols-20261027.
+are under build/evidence/audits/remaining-symbols-20261027.
 
 Release game/tool builds succeeded. Native C1210 text calls checked 34 character
 codes (26 shapes plus eight aliases), upright and italic at 0.67x, 1.91x and

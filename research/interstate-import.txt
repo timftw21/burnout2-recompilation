@@ -61,7 +61,7 @@ tool require no runtime decoder, new guest callback, or additional dependency.
 Limits: this is a Time Attack experiment. It retains B2's sky/environment and
 does not import B1 traffic or race-event scripts. It requires manual gameplay
 and visual verification; component diagnostics do not establish FPS or parity.
-Private native-check outputs are in build/checks/interstate-import-20261016.
+Private native-check outputs are in build/evidence/gameplay/interstate-import-20261016.
 
 The initial menu check incorrectly supplied mode 5 and called the host extension
 directly. That hid the wrong mode gate and put the entry in Free Run instead of
@@ -256,7 +256,7 @@ An isolated scripted Time Attack run reproduces a separate fall-through near
 road triangle is at -5.55139, category 15, in converted section 9. Before
 starting, the car sits correctly on the road at (176, -449) with two contact
 triangles. Adding missing section +B8 IDs alone does not fix the fall-through.
-Private evidence is under build/checks/interstate-import-20261016/live and
+Private evidence is under build/evidence/gameplay/interstate-import-20261016/live and
 v5-wheel-check. No benchmark or performance acceptance has been performed.
 
 Collision follow-up (2026-10-17): B2 wheel routine 64DA0 rejects surface IDs
@@ -398,7 +398,7 @@ original disabled bit instead of zero. All three original signatures are
 this bit and refuses activation before the account action dispatch. Labels and
 rows remain in place, and this adds no runtime scan or rendering work. Discovery
 used bounded native decoding against the supported XBE; private evidence is in
-build/checks/menu-availability-20261017.
+build/evidence/ui/menu-availability-20261017.
 
 Validation: Release build, all 52 CPU groups and the 100,825 existing import
 checks passed. A 27-second functional run confirmed all three account rows are
@@ -430,7 +430,7 @@ format validation remains intact. No per-frame work was added.
 The existing import diagnostic now covers browsing, refused confirmation,
 leaving the locked preview, all language-label restoration, accepted input
 (with only the offline diagnostic row unlocked) and re-entering the menu.
-Private evidence: build/checks/import-state-crash-20261017. Original bytes were
+Private evidence: build/evidence/gameplay/import-state-crash-20261017. Original bytes were
 checked against supported target SHA256
 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF.
 

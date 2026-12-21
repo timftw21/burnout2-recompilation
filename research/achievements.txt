@@ -2,7 +2,7 @@ Crash achievement evidence (2026-10-28)
 
 Verified data/local/default.xbe against knowledge/supported_target.json:
 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF.
-Bounded native analyses are in build/checks/achievements-20261028.
+Bounded native analyses are in build/evidence/achievements/achievements-20261028.
 
 15190 obtains the current crash score through 8ABC0 on 4B9C5C, reads the
 zone at 4CCB04, and calls 12650 with the zone and score on profile+58.
@@ -46,7 +46,7 @@ hidden window checks cover old-file compatibility, disable/enable persistence,
 reset persistence, suppressed results while disabled and earning again after
 reset. Full-opacity and half-opacity fade images and both page sizes were
 inspected. Reports and images are in
-build/checks/achievements-controls-20261028. The personal achievement file's hash
+build/evidence/achievements/achievements-controls-20261028. The personal achievement file's hash
 was unchanged. No game boot, computer use or gameplay benchmark was performed.
 
 Sound and confirmation follow-up (2026-10-28): the user supplied
@@ -69,7 +69,7 @@ Release build passed. The hidden window diagnostic passed cancellation,
 confirmation, keyboard navigation, sound queuing, volume/mute/focus behavior,
 reset and disabling. The native audio diagnostic passed all 70 cases. Updated
 dialog, locked/disabled pages and minimum-size layout were visually inspected.
-Reports are in build/checks/achievement-sound-20261028; final images are in its
+Reports are in build/evidence/achievements/achievement-sound-20261028; final images are in its
 themed-dialog directory. These checks opened no audio output device and booted
 no game; audible playback remains for manual verification. The personal
 achievement file's hash was unchanged. No computer use or benchmark ran.
@@ -77,7 +77,7 @@ achievement file's hash was unchanged. No computer use or benchmark ran.
 Full achievement list (2026-10-29)
 
 The same supported XBE hash was verified again. Bounded native analyses and
-English language-table reads are in build/checks/achievement-list-20261029.
+English language-table reads are in build/evidence/achievements/achievement-list-20261029.
 Crash + Burn retains the crash_course save key. All ten definitions share the
 existing persistence, icon, notification, sound, reset and disable behavior.
 

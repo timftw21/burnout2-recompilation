@@ -48,7 +48,7 @@ bake was found in the inspected material. AO could have been merged into the
 stored RGB or ordinary texture pixels, leaving no separate AO map or flag.
 
 Private reproducible inputs, scripts, CSV inventories and structured results:
-build/checks/baked-ao-20261016/. original-textures.png is the labeled contact
+build/evidence/rendering/baked-ao-20261016/. original-textures.png is the labeled contact
 sheet; report.json contains counts, shader provenance and sampled mesh ranges.
 The private render helper links the existing native shader bank. No game code,
 settings, saves or source assets were changed; no benchmark or computer use ran.

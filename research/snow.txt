@@ -35,7 +35,7 @@ All 248 cases passed on RTX 5060 Ti and WARP with no debug messages.
 The rebuilt game's hidden settings/interpolation check and all 52 CPU groups
 also passed, with zero runtime shader compilation.
 
-Private replay evidence is under build/checks/snow. It submits the eight
+Private replay evidence is under build/evidence/rendering/snow. It submits the eight
 captured prefix vertices from each original batch: 600 vertices in 75 draws,
 using the original constants, states and captured texture. This is a particle
 replay on a clear background, not a full-frame replay or game FPS benchmark.

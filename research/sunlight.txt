@@ -1,6 +1,6 @@
 Sun glow at building edges (2026-10-13)
 
-User reference: C:/Users/Timmy/Documents/ShareX/Screenshots/2026-10/ifamrWRvix.jpg.
+User reference: private screenshot ifamrWRvix.jpg (2026-10).
 Original Xbox video screenshot, supplied by the user. Video source and timestamp
 were not supplied. The near-miss lesson shows the sun next to the upper edge of
 the dark building left of the road. This is a scaled/compressed widescreen image;
@@ -19,7 +19,7 @@ Original executable SHA256:
 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF.
 Verified against knowledge/supported_target.json. Native bounded analysis of
 000BCB80 and SDK 00215810, 002168A0, 002168D0 and 00216940 is saved under
-build/checks/sunlight. No gameplay was launched for this investigation.
+build/evidence/rendering/sunlight. No gameplay was launched for this investigation.
 
 000BD24F asks 00215810 for an older query's result. 000BD25C starts the new
 query; 000BD26C draws the probe and 000BD288 ends it. Successful older results
@@ -60,7 +60,7 @@ Offline diagnostic --check-visibility executes the original Begin/End/Get SDK
 functions, with unrestricted graphics and ordinary heap allocations preceding
 the constrained report-page request. It uses the exact captured sun-probe vertex
 program and zero reciprocal W, and batches full, half and blocked probes with
-following semaphores. Outputs are private under build/checks/sunlight.
+following semaphores. Outputs are private under build/evidence/rendering/sunlight.
 
 Validation: sunlight-build3, native-gpu3 and native-warp3 passed. Each backend
 completed 384 original SDK reports across 1x/off, 3x/off, 1x/MSAA 4x and 2x/MSAA

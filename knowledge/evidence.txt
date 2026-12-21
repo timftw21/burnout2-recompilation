@@ -774,7 +774,7 @@ with the actual 34C20 callback for empty, full and partial bars. It checks the
 and the original return stack. Initial fixture expectations were corrected from
 the original stack/rectangle instructions; game execution was not altered.
 Final --check-cpu passed, including those three cases, without booting or opening
-a window. Report: build/crash-ui-passed.json. The user subsequently confirmed
+a window. Report: build/evidence/ui/crash-ui-passed.json. The user subsequently confirmed
 that the Crash-mode loading failure is fixed; complete mode coverage is unverified.
 
 During rebuilds, identical shader source retained its old timestamp, causing the
@@ -821,8 +821,8 @@ exercise special values/control settings and preserve scalar upper lanes.
 The final release rebuild passed --check-cpu (6240 floating and 469 memory cases,
 including original normalization), all 18 --check-replays files, 91 --check-storage
 cases and 12 --check-spatial cases with 1000 original calculations. Reports:
-build/lesson-rsqrt-final-cpu.json, build/lesson-rsqrt-replays.json,
-build/lesson-rsqrt-storage.json and build/lesson-rsqrt-spatial.json. These checks
+build/evidence/gameplay/lesson-rsqrt-final-cpu.json, build/evidence/gameplay/lesson-rsqrt-replays.json,
+build/evidence/gameplay/lesson-rsqrt-storage.json and build/evidence/gameplay/lesson-rsqrt-spatial.json. These checks
 did not boot the game. Exact owned build/diagnostic worker audits found no survivors.
 The user confirmed that the How to Play demonstration plays after restoring the
 preserved approximation. This closes the reported black-screen/skipped-demo issue;
@@ -855,10 +855,10 @@ sample banks are copied once; source/scratch bounds are 64/16 MiB.
 
 Offline verification passes 31 original-SDK binding/commit cases, 12 spatial,
 42 audio/capture, 65 DSP and existing CPU checks (6240 floating cases).
-Reports: build/audio-listener-check-20261009b.json,
-build/audio-listener-mix-check-20261009.json,
-build/audio-listener-effects-check-20261009.json and
-build/audio-listener-cpu-check-20261009.json. Captured/uninterrupted audio samples
+Reports: build/evidence/audio/audio-listener-check-20261009b.json,
+build/evidence/audio/audio-listener-mix-check-20261009.json,
+build/evidence/audio/audio-listener-effects-check-20261009.json and
+build/evidence/audio/audio-listener-cpu-check-20261009.json. Captured/uninterrupted audio samples
 match, including DSP history and a partially consumed block. The user confirmed
 that missing sounds returned. Captures frame-37968894700/frame-40069468200 show
 the listener at the correct world position, separate velocity, distance=1,
@@ -870,6 +870,6 @@ check verifies centered gains sqrt(0.5). The user confirmed the engine balance i
 better after the rollback. Final capture frame-38516072200 retains correct
 listener position/velocity and factors, engine spatial gain 1 and stereo gains
 0.70710236/0.7071112. Its offline replay passes without failures; report:
-build/checks/audio-final-frame-38516072200/report.json. Routed peak includes the
+build/evidence/audio/audio-final-frame-38516072200/report.json. Routed peak includes the
 unpanned room send and does not by itself measure the stereo gain reduction.
 

@@ -320,7 +320,7 @@ the final moving flyover appearance remains for the user's manual check.
 
 Preservation
 Existing snowfall changes are preserved; their original diff, executable and
-settings are backed up under build/checks/correctness-20261014/baseline. Original
+settings are backed up under build/evidence/audits/correctness-20261014/baseline. Original
 knowledge, private media and Git history are preserved. Automation uses separate
 settings and a copy of the diagnostic ABC profile. All six baseline personal save/
 identity file hashes and the original settings hash match. AGENTS.md stays local,
@@ -466,7 +466,7 @@ translation units, using the actual Release compile commands and a 50,000-node
 per-function analysis limit. This supplements manual contract and call-path
 review; it is not proof that all execution paths are correct.
 
-Private evidence: build/checks/correctness-audit-20261102. Source copies/hashes
+Private evidence: build/evidence/audits/correctness-audit-20261102. Source copies/hashes
 preserve the starting worktree, including the preceding performance, Discord
 and mesh-detail work. No game was booted or automated, no computer use occurred,
 and no personal save or preference changes were intended.

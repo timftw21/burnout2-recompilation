@@ -46,7 +46,7 @@ E30A7 calls kernel ordinal 234 with handle 14C and an infinite timeout. The
 recorded return chain reaches 109240 through E3120; 109240 reads the shared
 resource semaphore handle from 5A6DE8. Initializer 109543..109548 creates that
 semaphore with initial count and maximum both 1, through 112910 and E3009.
-Bounded native disassembly of those addresses is under build/checks/sunlight.
+Bounded native disassembly of those addresses is under build/evidence/rendering/sunlight.
 
 The native failure means the addressed dispatcher header has an unsupported
 first byte. The old log did not save the object address, header, handle kind,
@@ -167,7 +167,7 @@ maximum to base+size-1. The original claims include 381C000/64000 (track master)
 sector, car, audio and replay buffers down to 2377000; the ranges are contiguous
 through 3F00000. Its sector/replay consumers use those fixed addresses, which
 also appear in the verified disc data. Bounded native analyses and byte reads
-are in build/checks/overnight-240/crash-fixed-layout, crash-fixed-physical and
+are in build/evidence/performance/overnight-240/crash-fixed-layout, crash-fixed-physical and
 crash-track-catalogue outputs. No whole-disc or dump scan was used.
 
 The recent default descending placement of ordinary heaps, stacks and native

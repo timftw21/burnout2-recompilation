@@ -79,14 +79,14 @@ LOD settings and point sampling. The hidden settings check covers saved/invalid
 enhancement values and renders the new tab without booting the game.
 Release build passed. All 199 native render cases pass with the D3D11 debug layer
 on NVIDIA GeForce RTX 5060 Ti and Microsoft WARP, with zero validation messages.
-Reports: build/checks/enhancements/render-gpu-03/report.json and
-build/checks/enhancements/render-warp-01/report.json. These component checks do
+Reports: build/evidence/rendering/enhancements/render-gpu-03/report.json and
+build/evidence/rendering/enhancements/render-warp-01/report.json. These component checks do
 not establish game FPS or gameplay visual parity.
 The hidden settings check passed from the final b2.exe: all seven tabs render,
 saved settings survive reload and invalid values retain defaults. It also runs
 the built FXAA shader at 2x internal resolution; runtime shader compilations
 remain zero. The Enhancements screenshot was visually checked at
-build/checks/enhancements/settings-01-enhancements.png. The diagnostic never
+build/evidence/rendering/enhancements/settings-01-enhancements.png. The diagnostic never
 boots the game, and the user's settings.cfg hash was unchanged.
 The NVIDIA driver returns MaxAnisotropy=0 for the Off sampler, whose effective
 filter is MIN_MAG_MIP_LINEAR (0x15). That descriptor field is unused outside
@@ -132,8 +132,8 @@ build-time bytecode bank, before returning to the default mode.
 
 Final validation: all 223 graphics cases pass on RTX 5060 Ti and WARP with the
 D3D11 debug layer and zero validation messages. Reports are
-build/checks/msaa/render-gpu-02/report.json and
-build/checks/msaa/render-warp-01/report.json. The final b2.exe hidden-window
+build/evidence/rendering/msaa/render-gpu-02/report.json and
+build/evidence/rendering/msaa/render-warp-01/report.json. The final b2.exe hidden-window
 check passed with zero runtime shader compilations and no guest boot. It checks
 MSAA presentation, 2x resolution, transfer shaders and saved/invalid options.
 No gameplay was launched or automated, and the user's settings were unchanged.
@@ -164,7 +164,7 @@ consumes the skipped float-delta argument. Disabled mode executes original code.
 The Enhancements checkbox and saved skip_intro setting are implemented.
 Automation with separate --settings CFG confirmed baseline Acclaim at 12 sec,
 and skip-enabled Press START at 20 sec after required scene loading. Frames:
-build/checks/enhancements14/startup12.png, intro-on.png, intro-title.png.
+build/evidence/rendering/enhancements14/startup12.png, intro-on.png, intro-title.png.
 All three runs had zero runtime shader compilation; owned workers exited.
 
 Intro and sampler corrections (2026-10-14)
@@ -190,7 +190,7 @@ cases checking the selected component, return stack and disabled/non-logo paths.
 All 225 offline render checks pass on RTX 5060 Ti and WARP with no D3D11 messages.
 The new sampler check prepares 8192 distinct native descriptors, then renders
 through an older queued binding and verifies its original level-zero sampling.
-Reports: build/checks/intro-sampler-20261014/{cpu,render-final,render-warp}.json.
+Reports: build/evidence/rendering/intro-sampler-20261014/{cpu,render-final,render-warp}.json.
 These checks did not boot gameplay or measure game FPS. Owned workers exited.
 
 PRESS START and capture rendering corrections (2026-10-14)
@@ -213,7 +213,7 @@ before the fix: pixel red channel 66 rather than 255, exactly fog colour 424B5B.
 The shared vertex footer now substitutes the hardware's mode-specific factors
 for infinite/NaN distances and bounds finite results before interpolation.
 Reference: https://raw.githubusercontent.com/xemu-project/xemu/master/hw/xbox/nv2a/pgraph/glsl/vsh.c
-Baseline report: build/checks/title-render-20261014/fog-before.json.
+Baseline report: build/evidence/rendering/title-render-20261014/fog-before.json.
 
 Wall capture frame-2345076198100: user identified Heartbreak Hills [R], green
 trackside-wall arrows showing water. Captured track ID 28 and original 924C0
@@ -238,7 +238,7 @@ The storage diagnostic passed all 1473 checks, including synchronous/asynchronou
 texture replacement, native bindings and the captured replacement bytes.
 All 244 rendering cases passed on RTX 5060 Ti and WARP with zero D3D11 messages,
 including the captured zero-RHW fog case and positive/negative infinity and NaN
-for all six fog modes. Reports: build/checks/title-render-20261014/{cpu,storage,
+for all six fog modes. Reports: build/evidence/rendering/title-render-20261014/{cpu,storage,
 render-gpu,render-warp}.json. No game boot, gameplay automation or benchmark was
 performed. Manual checks of the title, sky and Heartbreak Hills [R] wall arrows
 remain necessary; another F8 capture now contains the missing texture evidence.
@@ -257,8 +257,8 @@ b2-tool check-upscaling OUTPUT runs a native moving-geometry case through all
 three SDKs and checks finite output and foreground/background colours. All 3
 passed on NVIDIA GeForce RTX 5060 Ti with 0 D3D11 debug messages, 49.807 seconds
 including SDK initialization (not a gameplay benchmark). Images and report:
-build/checks/enhancements14/sdk-native, and
-build/checks/overnight-240/enhancements14-sdk-native.out.log. Workers exited.
+build/evidence/rendering/enhancements14/sdk-native, and
+build/evidence/performance/overnight-240/enhancements14-sdk-native.out.log. Workers exited.
 Latest complete SDK build: enhancements14-sdk-md-build, 70.713 seconds.
 After this build, CLI help text and NGX cache location were edited; rebuild needed.
 
@@ -285,7 +285,7 @@ not evidence of a LOD selector. Racecar model paths are composed at 828D0; its
 82B8A block copies the string racecars/ from 2BFA94. Coupe has coupea.rws
 (359544 bytes), coupee.rws (897020), and RCF/RCX collision data (1073152 each).
 Their differing roles are not yet established. A sample Airport Terminal 3
-background asset was extracted to build/checks/enhancements14/aptl3_01.bgd
+background asset was extracted to build/evidence/rendering/enhancements14/aptl3_01.bgd
 (817828 bytes) for bounded metadata inspection; no whole binary disassembly.
 
 SDK references:
@@ -318,18 +318,18 @@ Renderer::read_frame and Xbox::save_frame now include reconstructed output.
 
 Native full renderer validation: all three methods passed basic vendor dispatch
 AND renderer jitter/depth/flow/UI-mask integration. Zero D3D11 debug messages.
-Report: build/checks/overnight-240/enhancements14-sdk-renderer.out.log; images
-build/checks/enhancements14/sdk-renderer/*-renderer.png. Initialization plus
+Report: build/evidence/performance/overnight-240/enhancements14-sdk-renderer.out.log; images
+build/evidence/rendering/enhancements14/sdk-renderer/*-renderer.png. Initialization plus
 diagnostics took 96.753 seconds; this is not a gameplay benchmark. Owned workers
 exited. All 223 prior native graphics checks then passed on RTX 5060 Ti with
 zero debug messages: enhancements14-render-regression.out.log and
-build/checks/enhancements14/render-regression/report.json. WARP rerun is pending.
+build/evidence/rendering/enhancements14/render-regression/report.json. WARP rerun is pending.
 
 DLSS game automation: enhancements14-game-dlss, 20 seconds of gameplay, total
 22.189 seconds. Reached Press START, 1111 flips, zero runtime shader compilation,
 reported source rate 59.103 at configured 60 Hz. This is behaviour verification,
 not a performance benchmark. Captured reconstructed 1280x960 image at
-build/checks/enhancements14/game-dlss.png. Native estimated motion has limitations
+build/evidence/rendering/enhancements14/game-dlss.png. Native estimated motion has limitations
 visible around fine texture/detail; assess moving scene quality before calling
 the feature finished. Game settings used isolated dlss.cfg; no computer-use API
 was needed. Owned game worker exited.
@@ -346,7 +346,7 @@ does NOT establish that forcing mesh index zero is a valid LOD override.
 The sole direct caller of 90D30 is 92030 (world manager in ECX), called at 8070A
 from the render routine in generated/native_cpu.cpp.33.cpp. Need trace that
 manager's address and inspect actual loaded visibility/LOD records. An Airport
-master asset was extracted to build/checks/enhancements14/aptl.pss (5068800 bytes)
+master asset was extracted to build/evidence/rendering/enhancements14/aptl.pss (5068800 bytes)
 for bounded metadata reads. First DWORD B2300008, next 95, then 2; many fields
 look like original 838xxxxx pointers. Guessed offsets 15800 and 25800 were zero
 and are NOT valid sector-location discoveries. Do not build on those guesses.
@@ -410,7 +410,7 @@ The Enhancements screenshot was inspected and all controls fit.
 
 Native upscaler diagnostic: DLSS, FSR and XeSS all passed vendor execution,
 renderer depth/jitter/motion/UI masking, resize and interpolation-history reset;
-zero debug messages. Output: build/checks/enhancements14/upscalers-final.
+zero debug messages. Output: build/evidence/rendering/enhancements14/upscalers-final.
 This took 97.349 seconds including initialization, and is not a game benchmark.
 
 Game automation with isolated settings: highest LOD alone and both world
@@ -426,7 +426,7 @@ with no F9/performance recording. SDK output is reconstructed 1280x960 at 1x.
 
 Reports are enhancements14-world-enabled, -lod-enabled, -game-fsr-world,
 -game-xess-world, -world-race, -game-dlss-world, -render-final-gpu,
--render-final-warp, -window-final and -cpu-final in build/checks/overnight-240.
+-render-final-warp, -window-final and -cpu-final in build/evidence/performance/overnight-240.
 Every owned worker was audited and exited. Release settings.cfg SHA-256 remained
 212F0F648CA6063C88C6A1812028A56E0229233EBA48DC5D37CD38509F0B3A52.
 AGENTS.md is untracked/ignored and was not staged. git diff --check passed.
@@ -464,7 +464,7 @@ forced-highest-mip case was removed with its setting. Hidden settings captures
 and save/load/migration assertions passed, including 640x480 layouts. The full
 window diagnostic still fails its pre-existing interpolation line-orientation
 gate (diagonal 1.110, 1449/720; horizontal 1.180, 1406/960); no tolerance changed.
-Captures: build/checks/settings-refresh-20261015/final-ui.
+Captures: build/evidence/ui/settings-refresh-20261015/final-ui.
 
 Authorized Airport Terminal 3 benchmarks used isolated saves, 360 Hz, 1x native,
 widescreen, interpolation/V-sync/upscaling off. Each invocation lasted 28 seconds,
@@ -481,7 +481,7 @@ parity claim is made. Both extended settings loaded 36 original world sections.
 Reported horizontal range was 773.743 -> 1547.486 (2x) and 773.744 -> 3094.975
 (4x). The camera present at each stop reported 1600 -> 3200 and 300 -> 1200;
 both exact factors passed the diagnostic assertions.
-Reports: build/checks/settings-refresh-20261015/distance-{1,2,4}.
+Reports: build/evidence/ui/settings-refresh-20261015/distance-{1,2,4}.
 Final b2.exe SHA-256:
 7C28A68EEF6BE2B003321B74EC2B7632E05C854DC901F4F55740513DBEA6285A.
 All six personal save hashes and settings.cfg remained unchanged. Owned workers
@@ -493,7 +493,7 @@ User reference: build/windows/Release/build/captures/frame-1282500834100,
 Airport Terminal 3 start, 3x resolution. The side reflection images had missing
 road/building geometry and large white sky patches. All original instruction
 analyses below verify the supported B5207C40...ED7BF executable; reports and
-bounded asset audits are in build/checks/draw-distance-fixes-20261015.
+bounded asset audits are in build/evidence/rendering/draw-distance-fixes-20261015.
 
 The global 90A50/90BC0 interception suppressed material draws after the main
 90D30 pass, including reflection renderer 91690 and later material pass 920F0.
@@ -557,7 +557,7 @@ These samples do not meet sustained 360 FPS or establish a performance gain.
 Zero runtime shader compilations. Peak private memory: 261.39/259.23 MiB.
 The prior 4x sample with restored reflections but without backdrop priority was
 202.34 FPS; the small difference is not a controlled performance conclusion.
-Reports: build/checks/draw-distance-fixes-20261015/final-distance-{2,4},
+Reports: build/evidence/rendering/draw-distance-fixes-20261015/final-distance-{2,4},
 verification.json and render/report.json; runner logs use draw-distance-final-*.
 Final b2.exe SHA-256:
 554F7FE9897033012740238368F591FE2DC652EB6FA7A7F9D4681455DE9A5B34.
@@ -594,7 +594,7 @@ Valley Springs start-area smoke runs verified 1600 -> 6400 camera far range,
 zero runtime shader compilations and no audio errors. The corrected camera
 control run verified first-person, rear view, release and return to third person.
 Details and limits: research/game-timing.txt and
-build/checks/camera-distance-20261017/verification.json. No FPS benchmark or
+build/evidence/rendering/camera-distance-20261017/verification.json. No FPS benchmark or
 full-track visual audit was performed. Personal settings unchanged; workers exited.
 
 Actual scenery extension after user review (2026-10-17)
@@ -638,7 +638,7 @@ selected [target,source,row] records and the prepared plans. End reports include
 extra material-batch counts. These establish actual extra draws independently
 of camera far clipping. No gameplay FPS claim follows from those counts.
 
-Private implementation checks and captures: build/checks/scenery-distance-20261017.
+Private implementation checks and captures: build/evidence/rendering/scenery-distance-20261017.
 Validation: final Release build and all 52 CPU diagnostic groups passed.
 Functional Sunrise Valley Springs and Airport Terminal 3 runs completed normally
 with no audio errors or runtime shader compilation. Their final views contained
@@ -657,7 +657,7 @@ Mesh-level distance selection and traffic cutoff (2026-10-24)
 User reported noticeable large-scenery and traffic pop-in with the extended
 Draw distance option. Verified supported original executable SHA-256
 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF.
-Private native diagnostics and bounded original decodes: build/checks/distance-review.
+Private native diagnostics and bounded original decodes: build/evidence/rendering/distance-review.
 
 The extension rejected a whole visibility row when any one mesh failed its
 viewing cone. It also rejected rows during loading using the section center,
@@ -740,7 +740,7 @@ master+40's 24-byte mesh records through original 8D1A0/8E750. 90A50/90BC0
 select fixed per-material meshes; the bounded Airport/Sunrise audit found no
 per-material mesh-number LOD changes. All decoded originals retain the verified
 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF hash.
-Private evidence and checks: build/checks/lod-review.
+Private evidence and checks: build/evidence/rendering/lod-review.
 
 At 2x/4x, adjacent authored scenery views now hand off over 0.25 seconds using
 64 complementary ordered coverage samples. Each screen sample belongs to one
@@ -799,7 +799,7 @@ not main-pass meshes or instanced props. Original 920F0 submits +212 additional
 groups starting at +7AC, after its separately controlled 8EC50 call. The old
 handoff stopped at +7AC and could never mask this lettering. All new hook
 signatures were checked against the supported B5207C40...ED7BF original bytes.
-Private evidence and offline probes: build/checks/scenery-objects.
+Private evidence and offline probes: build/evidence/rendering/scenery-objects.
 
 The existing 0.25-second, 64-sample handoff now includes a fourth static phase
 for these late groups. At 92149 it reconstructs the current camera's handoff
@@ -876,7 +876,7 @@ Traffic evidence from the accepted Airport run:
   original middle/low models use complementary 49/15 masks. All four wheels,
   draws 1055..1058, use the middle body's 49-sample mask; following wheels
   return to full coverage. Other scene/HUD draws retain full coverage.
-Private reports: build/checks/render-followup-20261024. No permanent tests
+Private reports: build/evidence/rendering/render-followup-20261024. No permanent tests
 or gameplay logging were added. Final Release and all 52 CPU groups pass.
 
 Traffic distance and detached wheels (2026-10-27)
@@ -900,7 +900,7 @@ coverage array now carries that opacity too. Both LOD queue submissions
 receive their own complementary masks; shared wheels are still queued once.
 The original body fade is retained. No new shader, simulation update or
 per-frame allocation is needed. Evidence is tied to the supported XBE SHA256
-and kept privately under build/checks/audio-logo-traffic-name-20261027.
+and kept privately under build/evidence/audio/audio-logo-traffic-name-20261027.
 Release, all 52 CPU groups, 3,015 range/fade/view cases and 24 original
 traffic simulation/lifetime cases pass. The existing offscreen visibility
 diagnostic passes 13,116 checks across four resolution/MSAA combinations,
@@ -922,7 +922,7 @@ always-visible disclaimer about unsupported scripts and executable patches,
 using the platform's italic font. Windows uses Segoe UI Italic or Arial Italic;
 no font is redistributed. Release and the hidden-window diagnostics pass on
 the RTX 5060 Ti, including regular and minimum-size settings layouts.
-Evidence: build/checks/settings-followup-20261027. No game was booted.
+Evidence: build/evidence/ui/settings-followup-20261027. No game was booted.
 
 Vehicle mesh detail at enhanced draw distance (2026-11-01)
 -------------------------------------------------------
@@ -932,7 +932,7 @@ is mesh LOD, not disappearance or texture mip quality. Enhanced mode is expected
 to retain detailed meshes rather than postpone the same visible shape switches.
 
 Verified original XBE SHA256 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF.
-Bounded native analyses are private under build/checks/vehicle-distance-20261101;
+Bounded native analyses are private under build/evidence/rendering/vehicle-distance-20261101;
 the largest requested function budget was 1600 instructions. Generated native
 source references were searched with streaming native text tools. No whole-file
 binary decoding, Python, computer use, subagents or gameplay automation was used.
@@ -975,7 +975,7 @@ files and the original XBE hash are unchanged; no owned workers remain.
 Canonical b2.exe SHA256:
 09F196C97587BBA51A16425162C537EDA06161C3CFFA0C63888F26BF51CDA083.
 Private validation.json, original-byte analyses and source snapshots are in
-build/checks/vehicle-distance-20261101. Nothing was staged or published.
+build/evidence/rendering/vehicle-distance-20261101. Nothing was staged or published.
 
 Loose-part ground-shadow distance (2026-11-02)
 ---------------------------------------------
@@ -1002,4 +1002,4 @@ including the preceding 468 vehicle body/movable-part LOD cases. The largest
 original routine analysis budget was 1,600 instructions; no game boot, gameplay
 automation, computer use or performance benchmark was used. Visual confirmation
 remains for the user after restarting the rebuilt game. Evidence and preservation
-hashes are private under build/checks/part-shadow-distance-20261102.
+hashes are private under build/evidence/rendering/part-shadow-distance-20261102.

@@ -82,7 +82,7 @@ CPU portability; they are not Mac gameplay or speed measurements.
 The renderer/settings sources passed a Linux syntax check against DXMT's native
 D3D headers, with only standard Apple platform-selection macros supplied for
 SDL headers. This is interface checking, not a Mac SDK or Metal build.
-Private diagnostics and temporary fixtures remain under build/macos-host.
+Private diagnostics and temporary fixtures remain under build/evidence/platforms/macos-host.
 
 The GitHub workflow targets macos-15-intel and macos-15 (Apple Silicon):
 https://docs.github.com/en/actions/reference/runners/github-hosted-runners

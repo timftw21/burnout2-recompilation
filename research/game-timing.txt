@@ -4,7 +4,7 @@ Verified default.xbe SHA-256:
 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF
 
 Original byte evidence: bounded native decode of 11000..1116D and
-D7210..D73FF. Private output: build/checks/frame-timing/original-*.json.
+D7210..D73FF. Private output: build/evidence/gameplay/frame-timing/original-*.json.
 
 11036 starts each main-loop iteration. Slots +20/+24/+28 handle scene lifecycle
 changes; they are not the physics update. Slot +10 runs a combined update/draw
@@ -103,7 +103,7 @@ CPU groups passed (26,026 instruction, 3,165 memory, 6,744 floating-point and
 109 control cases; 36,149 compiled functions). The final functional run completed
 car selection, track selection, loading and the start of an Airport Terminal 3
 race, including capture-induced stalls, with no unexpected boundary or audio
-error. Private artifacts: build/checks/fixed-simulation/build/captures/
+error. Private artifacts: build/evidence/gameplay/fixed-simulation/build/captures/
 frame-17401365200 (car select), frame-20403155500 (track select), and
 frame-45400782200 (race, 38 mph). Captures confirm an intermediate car-select pose
 and 53 intermediate race poses at fractions 0.50 and 0.47 respectively.
@@ -156,8 +156,8 @@ zero/full-strength cases pass.
 
 The 48-second functional launch-to-race run completed normally, with no audio
 error or runtime shader compilation. Its final frame shows Airport Terminal 3
-at 74 mph. Private output: build/checks/fixed-simulation/effects.png; capture:
-build/checks/fixed-simulation/build/captures/frame-45435487100. The run was a
+at 74 mph. Private output: build/evidence/gameplay/fixed-simulation/effects.png; capture:
+build/evidence/gameplay/fixed-simulation/build/captures/frame-45435487100. The run was a
 functional check, not a performance comparison; it did not activate boost.
 Original fixed NTSC delta remains 3C888889 in the final memory capture. All
 owned build/check/game workers exited. No new GPU passes or per-frame allocations.
@@ -203,7 +203,7 @@ ended normally with no audio error or runtime shader compilation. Airport
 Terminal 3 shows all four racers, player speed 74 mph and timer 2.316 seconds.
 The original fixed delta remains 3C888889; the completed viewport fade elapsed
 is approximately 0.254 seconds for its 0.25-second duration. Capture
-build/checks/fixed-simulation/build/captures/frame-45427470900 records 73 smoothed
+build/evidence/gameplay/fixed-simulation/build/captures/frame-45427470900 records 73 smoothed
 poses at fraction 0.5028. This does not constitute a visual comparison of every
 transition or an FPS benchmark. All owned workers exited.
 
@@ -290,7 +290,7 @@ Presentation now smooths all these transforms and restores their original bytes
 after drawing. Ghost sample indices, sample fractions and update cadence stay
 original. The native presentation diagnostic checks the full 8-part/4-wheel
 layout, intermediate display positions, untouched fields and exact restoration.
-Bounded original decode: build/checks/unlimited-ghost-ao-20261017/ghost-pose.txt.
+Bounded original decode: build/evidence/rendering/unlimited-ghost-ao-20261017/ghost-pose.txt.
 
 Refresh rate 0 means Unlimited. It clears the application pacing deadline and
 still respects V-sync; returning to a numbered rate starts a fresh schedule.
@@ -304,7 +304,7 @@ Automated car-select (23 seconds) and Airport Terminal 3 Time Attack
 both exited cleanly with no audio errors or runtime shader compilations.
 These functional runs are not performance benchmarks or a visual motion
 comparison. All owned workers exited. Private reports and captures are in
-build/checks/unlimited-ghost-ao-20261017 and the matching overnight-360 logs.
+build/evidence/rendering/unlimited-ghost-ao-20261017 and the matching overnight-360 logs.
 Release b2.exe SHA-256: A0CCFD9BEE19BA450B82D9134AF639446D9598D57E01A8BA2CE56488E7A0CA9D.
 
 Camera cuts and authored draw distance (2026-10-17)
@@ -349,7 +349,7 @@ Y/right shoulder and did not establish the view transitions; this corrected run
 is the live camera evidence. CPU diagnostics establish interpolation and exact
 simulation-state restoration between the captured endpoints.
 
-Private results: build/checks/camera-distance-20261017/verification.json.
+Private results: build/evidence/rendering/camera-distance-20261017/verification.json.
 Release b2.exe SHA256:
 C551C6CF82C6CB3F8915872A58A31AC291D0B728D3C4AC2D28F7EA7AEE7EB7F8.
 All owned workers exited. Personal settings remained byte-identical; game runs
@@ -386,7 +386,7 @@ byte-for-byte (SHA256 24B19485488F260AB6962FF6892D613EF63C4DFA9E367863859FE885AB
 resources/b2.ico contains its 128/64/48/32/24/16-pixel variants. The executable's
 existing icon resource and SETTINGS_LOGO both embed the replacements; SDL3 uses
 the first executable icon for the native window. Private evidence is in
-build/checks/ui-motion-icon-20261017. Benchmarks remain declined by the user.
+build/evidence/ui/ui-motion-icon-20261017. Benchmarks remain declined by the user.
 
 Final validation: ui-motion-icon-final-build and all 52 native CPU groups passed
 (26,026 instruction, 3,316 memory/presentation, 6,744 floating, 109 control cases).
@@ -421,7 +421,7 @@ in the existing original queued-draw check: a hidden, repositioned persistent
 node stays invisible at an intermediate display fraction after a page reset.
 A 33-second functional 144 Hz run entered and backed out of car/track menus,
 applied all 18 inputs, compiled zero shaders and reported no audio errors.
-Private evidence: build/checks/menu-transition-20261017. No benchmarks ran;
+Private evidence: build/evidence/ui/menu-transition-20261017. No benchmarks ran;
 personal settings stayed byte-identical and all owned workers exited.
 
 Direct extraction of the rebuilt EXE's 32-pixel icon exactly matches b2.ico.
@@ -455,7 +455,7 @@ Release build and all 52 CPU groups passed: 26,026 instruction, 3,325 memory/
 presentation, 6,744 floating and 109 control cases. The existing original queued
 draw check now exercises width and height mirroring in all three bar variants,
 alongside its normal smooth movement and page-reset cases. Private evidence:
-build/checks/menu-flash-captures-20261017. Benchmarks remain declined.
+build/evidence/ui/menu-flash-captures-20261017. Benchmarks remain declined.
 
 A final 28-second functional run at the 144 Hz setting entered, left and
 re-entered car selection. All 23 scripted events applied; nine transition
@@ -480,7 +480,7 @@ start/restart. Its active value appears in live and benchmark reports. Existing
 native presentation checks now execute both original filter objects with blur
 disabled, checking unchanged 12-byte state, return address and stack, followed
 by re-enabling the original draw. All 52 CPU groups and 258 render cases passed.
-Private evidence: build/checks/display-installer-20261018.
+Private evidence: build/evidence/setup/display-installer-20261018.
 
 Animated barriers and reward history, 2026-10-18
 
@@ -503,7 +503,7 @@ User video stills gE3wtgVmRM.jpg and T1qby7BcPU.jpg show the Driving 101
 LESSON PASSED reward from an overhead camera, first settled and then entering
 with trailing copies to its right. Video URL/time were not supplied. Compression
 and scaling prevent a pixel-parity claim. Private byte-identical copies are in
-build/checks/hud-effects-20261018/reward-*-reference.jpg.
+build/evidence/ui/hud-effects-20261018/reward-*-reference.jpg.
 
 The existing A97C0 filter samples the previous displayed frame before the HUD
 at 81102/81312/81792. Separating every HUD draw from feedback to protect the
@@ -528,7 +528,7 @@ stopped at the user's request to hand over the build. No benchmark recording
 ran. Personal settings remained byte-identical. The rebuilt Release and the
 95-file Installation.zip were handed over for manual checking; package contents
 matched current sources and excluded private/generated files. Git branch and
-index stayed unchanged. Evidence: build/checks/hud-effects-20261018.
+index stayed unchanged. Evidence: build/evidence/ui/hud-effects-20261018.
 
 Interactive scenery and pause history, 2026-10-18
 
@@ -560,7 +560,7 @@ and sample their stationary histories on the same steps as the car. Their
 pose, zoom and near clip then resume together at the display fraction. The
 original pause, physics, clocks and menu update behavior stay intact. Bounded
 native decoding and the same supported XBE hash above verified these paths.
-Private evidence: build/checks/mode-props-pause-20261018.
+Private evidence: build/evidence/rendering/mode-props-pause-20261018.
 
 Release validation passed all 52 CPU groups: 26,026 instruction, 3,467 memory/
 presentation, 6,744 floating and 109 control cases, with 36,149 compiled
@@ -620,7 +620,7 @@ Bounded original decoding and generated native instruction comments identify:
 New instruction hooks are byte-verified in the native emitter. Shadow buffers
 and the single spark-clock history are bounded; no per-frame allocation,
 particle history, simulation tick or extra render pass is introduced.
-Private bounded decode excerpts/build diagnostics: build/checks/timing-followup.
+Private bounded decode excerpts/build diagnostics: build/evidence/gameplay/timing-followup.
 
 Release build and all 52 native CPU groups pass: 26,026 instruction, 3,493
 memory/presentation, 6,744 floating and 109 control cases; 36,149 compiled
@@ -682,7 +682,7 @@ shot cut, and exact restoration of pose/lens/scale. All pass, as do the 52
 existing CPU diagnostic groups (26,026 instruction, 3,518 memory/presentation,
 6,744 floating and 109 control cases; 36,149 compiled functions).
 Bounded original-byte excerpts and native diagnostics are under
-build/checks/render-followup-20261024. No permanent tests were added.
+build/evidence/rendering/render-followup-20261024. No permanent tests were added.
 
 Profile-name row wrapping (2026-10-27)
 -------------------------------------
@@ -704,7 +704,7 @@ Presentation now expresses the previous X in the current wrap before
 interpolating. The period comes from the live list count, original spacing
 and composed parent scale. The original selection, callbacks, culling and
 text remain unchanged. Private evidence and diagnostics are under
-build/checks/audio-logo-traffic-name-20261027.
+build/evidence/audio/audio-logo-traffic-name-20261027.
 Validation: 2,256 displayed END frames driven by original 2F050 pass in both
 directions at 60/144/360 Hz. The fixed wrap shows x=203 halfway between the
 two rightward samples above. All 52 existing CPU diagnostic groups also pass.
@@ -745,7 +745,7 @@ All six finish with zero byte error across the background and departed-text
 region. All 264 hardware graphics checks pass on NVIDIA GeForce RTX 5060 Ti,
 including gauge-history separation, UI layers, antialiasing, ambient occlusion,
 copies and readbacks; the D3D11 debug-message list is empty. Evidence is in
-build/checks/text-animation-20261029, especially precision.json, fade-pixels.json
+build/evidence/ui/text-animation-20261029, especially precision.json, fade-pixels.json
 and the before/precision PNGs. The rebuilt Release executable also passes its
 hidden-window diagnostic, with zero runtime shader compilations. That check
 uses isolated preferences; the user's achievement file remained byte-identical
@@ -801,7 +801,7 @@ exact black, midtone and white backgrounds after 0.5 seconds. Additional checks
 within those cases verify a one-byte disturbance fades completely with alpha
 254/255, the completed HUD survives, the original buffer formats are retained,
 and frames allocate no additional images. Evidence: final.json, fade-pixels.json,
-memory.json and images in build/checks/text-memory-20261029. The rebuilt Release
+memory.json and images in build/evidence/ui/text-memory-20261029. The rebuilt Release
 also passes the hidden-window diagnostic with zero runtime shader compilations;
 the user's achievement file remains byte-identical across that check. No
 gameplay automation or benchmark was run.

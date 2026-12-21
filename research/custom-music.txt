@@ -61,7 +61,7 @@ https://learn.microsoft.com/en-us/windows/win32/medfound/tutorial--using-the-sin
 https://learn.microsoft.com/en-us/windows/win32/medfound/supported-media-formats-in-media-foundation
 
 Native verification logs and generated fixtures are private under
-build/checks/custom-music and build/checks/overnight-240/custom-music-*.
+build/evidence/audio/custom-music and build/evidence/performance/overnight-240/custom-music-*.
 
 Validation
 
@@ -177,7 +177,7 @@ also passes target verification, 155 audio bindings, 54 spatial cases and 1000
 original calculations, 77 audio cases, 67 effects cases, all 12 included music
 files, 52 CPU groups, and the offscreen settings persistence check.
 
-Evidence: build/checks/loop-track-20261019/verified. Live menu layout and gameplay
+Evidence: build/evidence/gameplay/loop-track-20261019/verified. Live menu layout and gameplay
 verification are left to the user for their manual check.
 
 Initial secondary placement and uninterrupted loop changes (2026-10-19)
@@ -222,7 +222,7 @@ last songs from both catalogues, 40 consecutive EOF advances, toggling in both
 menus with the playlist/decoder handle unchanged, pending notification changes,
 explicit Next and unrelated playlists. Existing target, audio, spatial/bindings,
 effects, all 12 included songs, CPU and offscreen settings checks also passed.
-Evidence is under build/checks/loop-track-pause-20261019/verified. The Release
+Evidence is under build/evidence/gameplay/loop-track-pause-20261019/verified. The Release
 executable was rebuilt; no game session or audio device was opened. The user
 retains live layout and playback verification. Installation.zip was produced by
 cmake/package.ps1 from the current build inputs; its 95-file payload was checked
@@ -264,6 +264,6 @@ labels/order, native navigation from Track to Loop Track to Vibration, the final
 row boundary, confirmation/cancellation, volume and vibration synchronization,
 and the absence of a third front-end Audio row. Existing looping/continuous
 playback checks and target, spatial/audio bindings, audio, effects, twelve-song,
-CPU and hidden settings checks pass. Evidence: build/checks/loop-track-location-
-20261019/verified. No game or audio device was opened. Live verification remains
-with the user.
+CPU and hidden settings checks pass. The evidence folder,
+loop-track-location-20261019, was removed on 2026-12-21. No game or audio device
+was opened. Live verification remains with the user.

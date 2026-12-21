@@ -45,7 +45,7 @@ messages. All 158 comparable before/after PNGs have identical SHA-256 hashes.
 4098 fence requests spanning new GPU work use 3 queries with no pool-capacity
 waits; all 24 semaphore words have the expected final values on both devices.
 Hidden window/presentation checks pass without booting the game.
-Reports: build/checks/perf-opt-render-before, perf-opt-render-after,
+Reports: build/evidence/performance/perf-opt-render-before, perf-opt-render-after,
 perf-opt-render-warp, perf-opt-window.png.performance, perf-opt-inspect-final.
 The game was not booted for this batch. The following user recording measures
 its effect during gameplay.
@@ -60,7 +60,7 @@ Input: build/windows/Release/build/captures/performance-48161261900
 Same hardware and 60 Hz/1x/interpolation-off/VSync-on settings as above.
 The user supplied this as the repeat recording; its exact track is unconfirmed.
 13.499 s, 719 source-frame records; complete GPU coverage and no recorder limits.
-The native inspector accepted the binary; build/checks/perf-second-inspect.
+The native inspector accepted the binary; build/evidence/performance/perf-second-inspect.
 
                                  First recording       Second recording
 Source interval median          23.117 ms               19.620 ms
@@ -102,7 +102,7 @@ Second optimization batch, original-byte evidence:
   new values still take effect immediately or on the original deferred commit.
 
 Analysis is bounded to those original function entries and verified target bytes.
-Reports: build/perf-second-fence.json, perf-second-fence-insert.json,
+Reports: build/evidence/performance/perf-second-fence.json, perf-second-fence-insert.json,
 perf-second-spatial.json. Indirect edges are explicitly unresolved in the first
 and third analysis reports; no new invented callback or CPU binding was added.
 Recording keeps its existing binary layout, splits GPU waits by reason, and
@@ -127,7 +127,7 @@ Second-batch validation:
   after. It does not establish a sound-service timing gain in gameplay.
 - Native recorder checks, the existing recording's binary inspection and the
   hidden window/presentation/performance-capture checks pass.
-Reports: build/checks/perf-second-render, perf-second-render-warp,
+Reports: build/evidence/performance/perf-second-render, perf-second-render-warp,
 perf-second-spatial-after, perf-second-audio, perf-second-recorder,
 perf-second-inspect-final and perf-second-window.png.performance.
 Next: a manual F9 recording in the same race/settings must measure this batch's
@@ -140,7 +140,7 @@ Same hardware and 60 Hz/1x/interpolation-off/VSync-on settings as above.
 The user suspects a regression; the exact scene is unconfirmed.
 Executable: PE 6ACA66DA, image 55316480 bytes.
 19.718 s, 731 source-frame records; complete GPU coverage and no recorder limits.
-Native inspection: build/checks/perf-third-inspect.
+Native inspection: build/evidence/performance/perf-third-inspect.
 
                                  Second recording       Third recording
 Source interval median          19.620 ms               27.231 ms
@@ -204,7 +204,7 @@ Third-batch validation:
   absent, explaining why optimizing requested fences did not improve this run.
 - Hidden window/presentation/performance-capture checks pass without booting.
   All 54 tracked worker records were audited; no owned processes remain.
-Reports: build/checks/perf-third-render, perf-third-render-warp,
+Reports: build/evidence/performance/perf-third-render, perf-third-render-warp,
 perf-third-recorder, perf-third-inspect-final, perf-third-inspect-legacy and
 perf-third-window.png.performance.
 Next: repeat the same manual race/settings and record with F9 to establish
@@ -217,7 +217,7 @@ Same Ryzen 5 5600X / RTX 5060 Ti and 60 Hz/1x/interpolation-off/VSync-on setting
 The user supplied this as the next repeat recording; exact scene unconfirmed.
 Executable: PE 6ACA6DD6, image 55316480 bytes.
 12.017 s, 705 source-frame records (704 eligible complete intervals).
-Native inspection passes: build/checks/perf-fourth-inspect. No owned workers
+Native inspection passes: build/evidence/performance/perf-fourth-inspect. No owned workers
 remain. All GPU frames are complete; no capture IO, recorder limit hits,
 gameplay shader compilation or audio mix budget overruns.
 
@@ -316,7 +316,7 @@ Same Ryzen 5 5600X / RTX 5060 Ti, 60 Hz/1x/interpolation-off/VSync-on settings.
 Executable PE 6ACA7902, image 61521920 bytes matches the floating-block build.
 11.945 s, 717 frame records; the initial partial frame is excluded, leaving
 716 complete source intervals. Native binary inspection succeeds:
-build/checks/perf-fifth-inspect. The native tool exits successfully, with no
+build/evidence/performance/perf-fifth-inspect. The native tool exits successfully, with no
 owned worker remaining. All 717 GPU records are complete, with no missing
 spans, recorder limit hits, capture IO, shader compilation or audio overruns.
 Exact track remains unconfirmed. Comparisons use the supplied repeat recording
@@ -364,7 +364,7 @@ This confirms useful gameplay savings from the CPU batching and reaches a
 still occasionally miss the individual-frame budget; this is not evidence of
 locked 60 FPS in every frame or across other modes. No additional runtime change,
 build or test was needed to inspect the recording. Comparison detail is in the
-ignored build/perf-fifth-comparison.json; preserve the supplied private capture.
+ignored build/evidence/performance/perf-fifth-comparison.json; preserve the supplied private capture.
 
 2026-10-10: intermittent interpolation / VSync presentation starvation
 
@@ -406,7 +406,7 @@ The existing hidden-window diagnostic now combines nine 1 ms CPU work slices
 per source frame with a 1000 Hz / VSync-on extra-frame workload. This is a
 bounded component check without game boot, not a gameplay FPS measurement.
 Availability waits remain accounted to Present and are outside GPU spans.
-Baseline report: build/checks/present-stall-baseline.
+Baseline report: build/evidence/performance/present-stall-baseline.
 
 Primary API contracts:
 https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-present
@@ -427,7 +427,7 @@ Validation of the presentation change:
 - The new window recording passes native binary inspection, with a 16.667 ms
   median source interval. Its intentional GPU-span overflow remains explicitly
   partial; recorder frame/sample/cost/resource capacities were not exceeded.
-Reports: build/checks/present-stall-window.png.performance,
+Reports: build/evidence/performance/present-stall-window.png.performance,
 present-stall-window-warp.png.performance, present-stall-window-inspect and
 present-stall-render. A manual recording must measure gameplay after the fix;
 these offline results do not establish in-game FPS.
@@ -442,7 +442,7 @@ and the number of eligible source intervals that exceed it. Existing binary
 recordings remain readable; interpolation-on retains its 16.667 ms source budget.
 
 Baseline: build/windows/Release/build/captures/performance-132057387600,
-inspected into build/checks/perf-120-baseline. Ryzen 5 5600X / RTX 5060 Ti,
+inspected into build/evidence/performance/perf-120-baseline. Ryzen 5 5600X / RTX 5060 Ti,
 144 Hz, 1x, interpolation off, VSync on; PE 6ACAFFB4, image 62300160 bytes.
 735 records / 734 eligible intervals, 10.885 seconds, 7001 cooperative samples.
 Average 67.572 FPS, median interval 15.244 ms, p99 18.058 ms, max 19.714 ms.
@@ -463,7 +463,7 @@ the 0x0021FA80 checkpoint samples. It changes only the Memory implementation.
 Both first-vertex paths produce identical CPU/output checksums. Initial paired
 trials take about 34% less time with first vertex 0 and 37% less with vertex 17.
 Temporary comparison sources and logs remain ignored under
-build/checks/perf-120-memory. Added boundary/alias/device comparisons agree,
+build/evidence/performance/perf-120-memory. Added boundary/alias/device comparisons agree,
 including an empty primary mapping's valid zero-length access.
 
 Fused x87 blocks keep their original instruction bytes and ordering. With all
@@ -493,7 +493,7 @@ The 54 spatial cases and 74 native audio binding cases pass. These are bounded
 component measurements; they do not establish a gameplay frame rate. Final
 build validation and a new user gameplay capture are still required.
 
-First-pass validation completed (build/checks/perf-120-final): production build
+First-pass validation completed (build/evidence/performance/perf-120-final): production build
 succeeds, with no owned workers left. CPU checks retain the counts above; the
 final call-chain and fused matrix timings are 58.971 and 194.434 ns/call.
 Both hardware and WARP pass 184 rendering cases with no debug messages. All
@@ -517,7 +517,7 @@ resource preparation 0.597 -> 0.540 ms and uploads 0.787 -> 0.824 ms.
 Every eligible interval still exceeds the 8.333 ms / 120 Hz budget. Main-thread
 utilization remains 95.1% of one processor; the measured GPU-span median is
 2.799 ms. No recording limits, shader compilations or audio overruns occurred.
-Comparison: build/checks/perf-120-comparison.json. This confirms about 10.1%
+Comparison: build/evidence/performance/perf-120-comparison.json. This confirms about 10.1%
 more gameplay FPS, not the full 120 Hz target. It also shows why component
 speedups must not be extrapolated to overall game-code cost.
 
@@ -616,7 +616,7 @@ candidate. Recorder, old capture inspection and hidden-window checks pass.
 Hardware source pacing is 120/144 Hz with interpolation off, 144 Hz after
 opt-out, 59.951 Hz with interpolation, and 59.992 Hz under backpressure.
 Other preferences match the saved settings, and all diagnostic workers exit.
-Reports are in build/checks/perf-120-direct. The user has been asked for a
+Reports are in build/evidence/performance/perf-120-direct. The user has been asked for a
 matching 144 Hz busy-race capture with interpolation and music disabled;
 the 120 FPS gameplay target remains unverified.
 
@@ -656,7 +656,7 @@ SetAllParameters takes 168.5151 ms / 27951 calls; listener orientation,
 position and velocity take 139.6994, 135.7080 and 128.9898 ms / 710 each.
 Audio callbacks total 1.4385316 seconds over 918 batches, with no overruns.
 
-Full reports: build/checks/perf-120-direct/new-race and new-race-summary.json.
+Full reports: build/evidence/performance/perf-120-direct/new-race and new-race-summary.json.
 The user confirmed the improvement and requested further optimization some
 other time. Work stops at this measured state; no 1.3 release is published.
 
@@ -679,7 +679,7 @@ its 30-second saved frame shows the original HUD/countdown. A subsequent saved
 frame shows driving with the race HUD, 85 mph, and airport-terminal signs.
 
 Actual baseline: build/windows/Release/build/captures/performance-49376133200.
-Automated sequence: build/checks/overnight-240/race-baseline.controls.
+Automated sequence: build/evidence/performance/overnight-240/race-baseline.controls.
 Ryzen 5 5600X / RTX 5060 Ti; verified supported XBE SHA-256. 14.997719-second
 recording, 2040 eligible source intervals, 136.122581 FPS. Median 7.5675 ms,
 p99 9.4183 ms, maximum 9.8397 ms. All exceed the 4.166667 ms target budget.
@@ -720,7 +720,7 @@ draws/frame. Resource preparation returns to 0.498 ms/frame; guest work is
 3.804 ms/frame. These records do not establish the requested 240 Hz target.
 A conservative alias-end check now excludes a mapping that abuts primary RAM,
 preserving the original zero-length end pointer. Its connected rebuild is active.
-A bounded native PC sampler was compiled under build/checks/overnight-240 to
+A bounded native PC sampler was compiled under build/evidence/performance/overnight-240 to
 locate remaining native costs; it has not been run and is not a release program.
 The next step is native profiling after the build, then measured improvements.
 
@@ -1210,7 +1210,7 @@ uploads 0.3516, draws 0.2184, resources 0.1168; GPU spans median 1.4598,
 p99 1.9398 ms. Peak RAM: 216.3 MiB working set, 189.0 MiB private memory.
 The 2.777778 ms frame budget is not met. Sampling and recording overhead
 are not used as acceptance FPS. Baselines and source snapshot are retained
-under build/checks/overnight-360. All completed owned game workers exited.
+under build/evidence/performance/overnight-360. All completed owned game workers exited.
 
 Native arithmetic-formula trial: 247.229 s build, existing CPU checks passed;
 arithmetic-race 224.068829 FPS, median 4.4598 ms, p99 5.7613 ms. No measured
@@ -1562,7 +1562,7 @@ lasted at most 30 seconds; recorded segments lasted 5-6 seconds. No computer-use
 API, subagent, Python, commit, push or release publication was used. Hardware:
 Ryzen 5 5600X, 32 GiB, RTX 5060 Ti; native QueryDisplayConfig reports 144.001 Hz.
 Supported XBE SHA256: B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF.
-Evidence is in build/checks/nap-performance-20261014. Scripted saves use a copy
+Evidence is in build/evidence/performance/nap-performance-20261014. Scripted saves use a copy
 under automation-user; original save-file hashes were unchanged.
 
 V-sync previously combined an independent source/display timer with DXGI's
@@ -1781,7 +1781,7 @@ D4E37A595B86ACB781DB45635303B0CC63EF8285B641FF2B8734F25B95067F28
 All six personal save hashes and the settings hash remained unchanged. No owned
 game, diagnostic or build workers remained after validation.
 Reports, source snapshots, image hashes and isolated automation settings:
-build/checks/correctness-performance-20261015.
+build/evidence/audits/correctness-performance-20261015.
 
 Linux gameplay validation - 2026-10-21
 --------------------------------------
@@ -1808,7 +1808,7 @@ changed during this validation. All owned game processes exited.
 Raw benchmark: build/captures/benchmark-77301942426/benchmark.json.
 Pre/post captures: build/captures/frame-42254566464 and frame-78219613421.
 Isolated settings, saves, scripts and results are under
-build/checks/linux-gameplay-20261021-164251.
+build/evidence/platforms/linux-gameplay-20261021-164251.
 
 Muted offline Airport optimization - 2026-11-01
 ---------------------------------------------
@@ -1877,7 +1877,7 @@ Baseline executable SHA256:
 Final canonical Release executable SHA256:
 369BE09762834CECFBF97F96113C52474BEBAB5085C799136C5F10D326DCD5F5
 Private reports, controller scripts, settings/save copies and binary snapshots:
-build/checks/airport-performance-20261101. comparison.json, profile-comparison.json
+build/evidence/performance/airport-performance-20261101. comparison.json, profile-comparison.json
 and validation.json retain measurements, checks, personal-data hashes and the
 zero-survivor audit. No release was published.
 
@@ -1952,11 +1952,11 @@ six save/storage files and the original executable hash are unchanged. All owned
 workers exited. No tests, dependencies or release assets were added.
 
 Canonical build: profiling counters OFF, AVX2 OFF,
-build/checks/airport-360-followup-20261101/current-light-airport.profdata.
+build/evidence/performance/airport-360-followup-20261101/current-light-airport.profdata.
 b2.exe SHA256: 67D427AF0266D5D7DD89C9C8D0967FDE62B5E63629C9BDEA566FDCE4703D9295.
 Comparison binaries, original bytes, profiles, sampling results, scripts,
 comparison.json, final-profile-summary.json and validation.json are private under
-build/checks/airport-360-followup-20261101. Nothing was staged or published.
+build/evidence/performance/airport-360-followup-20261101. Nothing was staged or published.
 
 Next evidence-driven candidates: inspect the indexed writer's remaining MMX
 helper overhead and non-temporal prefetches, plus buffer-upload reuse. The old
@@ -1969,7 +1969,7 @@ and CPU-versus-platform coverage; do not bypass those requirements for FPS.
 
 2026-11-01 follow-up: bounded MMX/upload experiments
 -------------------------------------------------
-Private evidence: build/checks/airport-mmx-followup-20261101. All game
+Private evidence: build/evidence/performance/airport-mmx-followup-20261101. All game
 recordings remain ten seconds, muted, offline, 360 Hz selected, native 1x,
 widescreen, interpolation/V-sync/enhancements off, on Ryzen 5 5600X / RTX 5060 Ti.
 Computer use and subagents were not used.
@@ -2058,7 +2058,7 @@ a null StartTime on an inaccessible/exited process; the auditor now guards that
 value, and the audit alone was rerun using the completed diagnostic results.
 
 Canonical build: profile generation OFF, AVX2 OFF, profile use
-build/checks/airport-mmx-followup-20261101/sparse-airport.profdata.
+build/evidence/performance/airport-mmx-followup-20261101/sparse-airport.profdata.
 b2.exe SHA256: 63027C0F46FD6EDAA9EECED174242BBB6670BCD88D812E07A8A6662E5F4B50EC.
 Private evidence includes sparse-comparison.json, sparse-validation.json,
 sparse-fresh-profile/result.json, retained comparison executables and profiles.

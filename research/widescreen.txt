@@ -35,7 +35,7 @@ sessions, original SDK flags, game selection and full/split-screen camera fields
 All 184 hardware rendering cases passed with the debug layer. The rendered
 Graphics tab and both fitted aspect outputs were inspected. Actual user settings
 were preserved. No game boot was needed, and no owned workers remained.
-Private outputs: build/checks/widescreen-20261011-205100.
+Private outputs: build/evidence/ui/widescreen-20261011-205100.
 
 Primary SDK reference confirming encoder option 6 and VIDEO_WIDESCREEN=010000:
 https://github.com/XboxDev/nxdk/blob/master/lib/hal/video.h
@@ -68,7 +68,7 @@ uses ordinary dimensions before the shared correction. Projected world markers
 This requires a fixed small anchor table and scalar coordinate arithmetic, with
 no additional rendering pass, texture, per-frame allocation or disk operation.
 
-Private source comparisons and verification: build/checks/hud-aspect-20261017.
+Private source comparisons and verification: build/evidence/ui/hud-aspect-20261017.
 The user will check performance; no benchmarks were requested or run.
 
 Validation: Release build and all 52 CPU groups passed (3313 memory/title cases).
@@ -113,7 +113,7 @@ Limit the position compensation to the centred alignment. Right-aligned messages
 retain their local positions relative to the boost meter, so their boxes and
 the gauge receive the same horizontal correction. The correction still runs
 only at message creation. Source bytes and the supported XBE hash were verified
-with bounded native decoding. Evidence: build/checks/boost-text-anchor-20261017.
+with bounded native decoding. Evidence: build/evidence/ui/boost-text-anchor-20261017.
 
 Release build and all 52 CPU groups passed (3,329 memory/presentation cases).
 Four cases run the original message allocator/constructor for both alignments
@@ -157,7 +157,7 @@ save/load, old-setting migration, invalid values, both fitted wide aspects in
 960x720 and 1280x540 windows, and existing UI/pacing checks. All 258 hardware
 render cases passed with no D3D11 debug messages. Storage checks passed all
 2,061 cases, including unchanged original 4:3/16:9 video flags and camera setup.
-Private evidence: build/checks/display-installer-20261018.
+Private evidence: build/evidence/setup/display-installer-20261018.
 
 Final live validation used a copy of the existing Airport Terminal 3 benchmark
 profile, separate settings/saves for each run, 360 Hz selected, 1x native,
@@ -197,7 +197,7 @@ Their labels and values now share the original right margin, while vertical
 positions and unmodified 4:3 layout stay intact. At the supplied full-view
 layout, corrected x is 528 in 16:9 and 545.1429 in 21:9, rather than 504.
 The constructor signatures/call sites were checked against the supported XBE
-with bounded native decoding. Evidence: build/checks/hud-effects-20261018.
+with bounded native decoding. Evidence: build/evidence/ui/hud-effects-20261018.
 
 Mode-wide column audit, 2026-10-18
 
@@ -223,7 +223,7 @@ The audit also verified centered timers: 2B0784=320, 4D20F4=231.5 and
 center anchors. Independent gauges, the lesson's explicit right edge, projected
 world markers, the split divider and centered driving-message compensation
 retain their existing rules. All correction remains at widget setup time.
-Private evidence: build/checks/mode-props-pause-20261018, including the original
+Private evidence: build/evidence/rendering/mode-props-pause-20261018, including the original
 mode table, widget inventory, bounded decoded constructors/layouts and the user's
 Pursuit capture. No complete visual audit of all modes is claimed.
 

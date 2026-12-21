@@ -76,7 +76,7 @@ The final canonical installer repeat took 17.797 s and preserved all six saves.
 Its rebuilt executable passed Unicode-path CPU and hidden-window checks; its
 embedded manifest was independently extracted and verified. No workers remained.
 
-Detailed private timing/check logs are in build/checks/build-speed. No runtime
+Detailed private timing/check logs are in build/evidence/setup/build-speed. No runtime
 decoding, interpreter or JIT was added, and no gameplay FPS claim is made.
 
 Toolchain references:
@@ -112,7 +112,7 @@ lines, appended output after EOF, bounded long lines, changed task totals,
 successful/failed real workers and timed cancellation. The full Release build
 passed, and a real incremental Ninja run passed through the same progress reader.
 All owned installer/build/check workers exited. Evidence:
-build/checks/display-installer-20261018.
+build/evidence/setup/display-installer-20261018.
 
 2026-10-27: automatic Windows prerequisites
 
@@ -145,7 +145,7 @@ The Installation.zip manifest includes both entry points and the dependency
 helper, and its extracted PowerShell entry point passes under a Unicode path.
 The private package snapshot preserves the real Git index/branch and includes
 no private game data, generated files, research or AGENTS.md.
-Evidence: build/checks/windows-setup-20261027.
+Evidence: build/evidence/setup/windows-setup-20261027.
 
 Official sources:
 https://learn.microsoft.com/en-us/visualstudio/install/use-command-line-parameters-to-install-visual-studio?view=visualstudio

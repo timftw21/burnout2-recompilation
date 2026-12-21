@@ -117,7 +117,7 @@ measured 223.406 FPS, median 4.3646 ms, p99 5.7388 ms, max 7.4992 ms, no dropped
 frames and unchanged benchmark settings. The active overnight PGO profile and
 portable x64 compiler settings are retained. The actual executable's PE identity
 matches the benchmark. Original user settings were restored byte for byte.
-Reports/images/controller script are under build/checks/issue-14; raw game
+Reports/images/controller script are under build/evidence/rendering/issue-14; raw game
 captures remain beside the executable under build/captures. No stress/build
 workers remain. The specific reported sky/vehicle glitch still needs confirmation
 on the reporter's machine or a reproducible longer-play sequence.

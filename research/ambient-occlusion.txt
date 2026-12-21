@@ -64,7 +64,7 @@ Validation on Ryzen 5 5600X / NVIDIA RTX 5060 Ti:
   Personal settings hashes are unchanged. All owned workers exited.
 
 Private reports, source replay, projection decode, timings and comparison image:
-build/checks/ambient-occlusion-20261016/ (summary.json, validation/, comparison.png).
+build/evidence/rendering/ambient-occlusion-20261016/ (summary.json, validation/, comparison.png).
 Supported original XBE SHA-256:
 B5207C40C11D7C5B5E129EF555F7632FA3584A4240BD0421C2B1B9AD9BFED7BF.
 Built b2.exe SHA-256:
@@ -97,5 +97,5 @@ checks also passed. The first run exceeded its 120-second wrapper limit; its
 owned process exited during cleanup. The completed run took 165.75 seconds
 under a 300-second limit. These diagnostic timings do not measure game FPS.
 The car-select smoke capture uses Unlimited, 3x resolution and 4x MSAA:
-build/checks/unlimited-ghost-ao-20261017/car-after.png. Note that F8 frame.png
+build/evidence/rendering/unlimited-ghost-ao-20261017/car-after.png. Note that F8 frame.png
 captures the original target before AO; --frame saves the presented AO image.

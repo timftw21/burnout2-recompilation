@@ -11,7 +11,7 @@ dstl.psw and trackpss/forward/dstl.pss in the supported disc. Each vertex stream
 matches the capture's full 128-byte prefix; indices come from the original
 24-byte mesh records. Captured shaders, constants, textures and render state
 are replayed through the normal GPU bridge. Private inputs/programs/results:
-build/checks/sunrise-rendering-20261015.
+build/evidence/rendering/sunrise-rendering-20261015.
 
 The floating peak is in additional sections 37-40, materials 90 and 107;
 draws 471/473/493/495/515/516/530. These are one-sided terrain surfaces viewed
