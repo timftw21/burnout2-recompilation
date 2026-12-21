@@ -362,7 +362,7 @@ struct Xbox::State {
         std::filesystem::create_directories(xbox_storage_child(user_root,"UDATA"));
         if(!this->host.custom_music_root.empty()) {
             auto& root=this->host.custom_music_root;root=std::filesystem::absolute(root).lexically_normal();
-            if(std::filesystem::weakly_canonical(root)!=root) throw std::runtime_error("Custom music storage crosses a link or junction.");
+            if(crosses_link(root)) throw std::runtime_error("Custom music storage crosses a link or junction.");
         }
         if(!this->host.imported_tracks.empty()) {
             auto& root=this->host.imported_tracks;root=std::filesystem::absolute(root).lexically_normal();
@@ -421,7 +421,7 @@ struct Xbox::State {
         memory.store<std::uint32_t>(export_data(356,4),6); // Standard AV mode: native-resolution SD profile.
         shutdown_head=export_data(0,8);
         memory.store<std::uint32_t>(shutdown_head,shutdown_head); memory.store<std::uint32_t>(shutdown_head+4,shutdown_head);
-        thread_type=export_data(259,28); event_type=export_data(16,28); semaphore_type=export_data(21,28);
+        thread_type=export_data(259,28); event_type=export_data(16,28); semaphore_type=export_data(30,28);
         file_type=export_data(71,28);
         const auto name=export_data(326,64);
         constexpr std::string_view executable="\\Device\\CdRom0\\default.xbe";
@@ -3128,7 +3128,9 @@ struct Xbox::State {
                 else if(type!=1 && type!=12) throw NativeBoundary(cpu.eip,std::format("unsupported directory information class {}",type));
                 else {
                     if(argument(cpu,9) || !file.listing_loaded) {
-                        file.pattern=pattern?counted_string(pattern):"*";
+                        // XAPI's FindFirstFile (E2036) turns *.* into a zero-length pattern.
+                        file.pattern=pattern?counted_string(pattern):std::string();
+                        if(file.pattern.empty()) file.pattern="*";
                         if(file.native!=INVALID_HANDLE_VALUE) {
                             file.listing.clear();
                             for(const auto& entry:std::filesystem::directory_iterator(file.host_path)) {
@@ -5030,6 +5032,8 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
                     memory.load<std::uint64_t>(entry+40)==profile_size && memory.load<std::uint32_t>(entry+60)==9 &&
                     !std::memcmp(memory.access(entry+64,9),"Profile 1",9),"save directory returns the file's times, size and name");
             }
+            memory.store<std::uint16_t>(pattern,0);
+            require(invoke(0xFFF00000U+207*16,{dir,0,0,0,io,entry,128,1,pattern,1})==success,"a zero-length directory pattern matches every entry");
             require(invoke(0xFFF00000U+187*16,{dir})==success,"close save metadata directory");
         }
         if(reload==1 && graphics_checked) {

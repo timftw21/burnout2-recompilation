@@ -54,7 +54,7 @@ struct Gpu::Impl {
     FixedTransform prepared_fixed{};VertexLayout prepared_attributes{};
     VertexConstants constants{};
     ProgramVertex current{};
-    std::uint32_t program_load=0,constant_load=0,primitive=0,target=0,overlay_target=0;
+    std::uint32_t program_load=0,constant_load=0,primitive=0,target=0,overlay_target=0,array_first=0,array_count=0;
     std::vector<std::uint32_t> indices,inline_words;
     struct Draw {
         RenderState state;VertexConstants constants;ProgramView view;ProgramVertex current;
@@ -425,6 +425,14 @@ struct Gpu::Impl {
         if(draw.state.color_mask) {active_surface->revision=++surface_revision;active_surface->color_cleared=false;}
         if(++draw_count==draws.size()) flush();
     }
+    // Out of line, so the trained profile of method() still applies.
+    [[clang::noinline]] void draw_arrays() {if(const auto count=std::exchange(array_count,0U)) draw(array_first,count);}
+    [[clang::noinline]] void queue_arrays(std::uint32_t first,std::uint32_t count) {
+        if(!primitive) throw std::runtime_error("NV097 vertices outside begin/end");
+        // DrawVertices (2196B0) sends one primitive as contiguous chunks of up to 256 vertices.
+        if(array_count && first==array_first+array_count && array_count+count<=32768) array_count+=count;
+        else {draw_arrays();array_first=first;array_count=count;}
+    }
     bool capture_data(std::string_view name,Bytes bytes) {
         if(bytes.size()>64*1024*1024-capture_bytes) {capture_truncated=true;return false;}
         std::ofstream output(capture_directory/name,std::ios::binary);
@@ -607,6 +615,7 @@ struct Gpu::Impl {
         else if(method==0x17FC) {
             if(data) {if(primitive) throw std::runtime_error("Nested NV097 begin/end");primitive=data;indices.clear();inline_words.clear();}
             else {
+                draw_arrays();
                 if(!inline_words.empty()) {
                     if(!indices.empty()) throw std::runtime_error("NV097 inline arrays and elements are mixed");
                     unsigned stride=0;
@@ -620,7 +629,7 @@ struct Gpu::Impl {
                 if(!indices.empty()) {const auto maximum=*std::ranges::max_element(indices);draw(0,maximum+1,indices);}
                 primitive=0;indices.clear();
             }
-        } else if(method==0x1810) draw(data&0xFFFFFF,(data>>24)+1);
+        } else if(method==0x1810) queue_arrays(data&0xFFFFFF,(data>>24)+1);
         else if(method==0x1800) {indices.push_back(data&0xFFFF);indices.push_back(data>>16);}
         else if(method==0x1808) indices.push_back(data);
         else if(method==0x1818) inline_words.push_back(data);

@@ -7,6 +7,12 @@
 #include <codecvt>
 #include <locale>
 #include <unistd.h>
+#include <cerrno>
+#include <cstdio>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <fcntl.h>
+#endif
 #endif
 #include <algorithm>
 #include <array>
@@ -253,6 +259,52 @@ void copy(File& file, std::uint64_t offset, std::uint64_t count, const std::file
     }
 }
 
+#ifdef _WIN32
+static bool name_surrogate(const std::filesystem::path& path) {
+    WIN32_FIND_DATAW data{};
+    const auto handle=FindFirstFileExW(path.c_str(),FindExInfoBasic,&data,FindExSearchNameMatch,nullptr,0);
+    if(handle==INVALID_HANDLE_VALUE) return false;
+    FindClose(handle);
+    // Cloud-file and other data reparse points are ordinary folders; only links redirect writes.
+    return (data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(data.dwReserved0);
+}
+#endif
+bool crosses_link(const std::filesystem::path& path) {
+    std::error_code error;
+    if(std::filesystem::weakly_canonical(path,error)==path && !error) return false;
+    for(auto part=path;part.has_relative_path();part=part.parent_path()) {
+#ifdef _WIN32
+        if(name_surrogate(part)) return true;
+#else
+        if(std::filesystem::is_symlink(std::filesystem::symlink_status(part,error))) return true;
+#endif
+    }
+    return false;
+}
+void publish_new(const std::filesystem::path& staged,const std::filesystem::path& output) {
+#ifdef _WIN32
+    if(MoveFileExW(staged.c_str(),output.c_str(),0)) return;
+    const std::error_code error(GetLastError(),std::system_category());
+#else
+#ifdef __APPLE__
+    if(!renamex_np(staged.c_str(),output.c_str(),RENAME_EXCL)) return;
+#else
+    if(!renameat2(AT_FDCWD,staged.c_str(),AT_FDCWD,output.c_str(),RENAME_NOREPLACE)) return;
+#endif
+    // Some file systems lack exclusive rename, hard links or both, and folders cannot be linked.
+    if(errno==EINVAL || errno==ENOSYS || errno==ENOTSUP) {
+        if(!::link(staged.c_str(),output.c_str())) {std::filesystem::remove(staged);return;}
+        if(errno!=EEXIST) {
+            struct stat existing;
+            if(!::lstat(output.c_str(),&existing)) errno=EEXIST;
+            else if(errno==ENOENT && !::rename(staged.c_str(),output.c_str())) return;
+        }
+    }
+    const std::error_code error(errno,std::generic_category());
+#endif
+    throw std::filesystem::filesystem_error("Cannot publish output; destination may already exist",output,error);
+}
+
 void write_text(const std::filesystem::path& output, std::string_view text, bool replace) {
     if(replace && std::filesystem::exists(output)) {
         File previous(output);
@@ -271,22 +323,16 @@ void write_text(const std::filesystem::path& output, std::string_view text, bool
     if (!output.parent_path().empty()) std::filesystem::create_directories(output.parent_path());
     auto temporary = output;
     temporary += ".tmp";
+    // An interrupted run leaves its staging file behind. It must not block every later save.
+    if(std::filesystem::is_regular_file(std::filesystem::symlink_status(temporary))) std::filesystem::remove(temporary);
     std::ofstream stream(temporary, std::ios::binary | std::ios::out | std::ios::noreplace);
     if (!stream) throw std::runtime_error("Cannot create temporary output file");
     try {
         stream.write(text.data(), static_cast<std::streamsize>(text.size()));
         stream.close();
         if (!stream) throw std::runtime_error("Output write failed");
-#ifdef _WIN32
-        if (!MoveFileExW(temporary.c_str(), output.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0))
-            throw std::runtime_error("Cannot publish output; destination may already exist");
-#else
         if(replace) std::filesystem::rename(temporary,output);
-        else {
-            if(::link(temporary.c_str(),output.c_str())) throw std::runtime_error("Cannot publish output; destination may already exist");
-            std::filesystem::remove(temporary);
-        }
-#endif
+        else publish_new(temporary,output);
     } catch (...) {
         stream.close();
         std::error_code error;

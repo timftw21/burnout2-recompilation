@@ -24,12 +24,11 @@ std::string key(std::string_view path) {
     return result;
 }
 void plain_directory(const std::filesystem::path& path) {
-    if(!std::filesystem::is_directory(path) || std::filesystem::weakly_canonical(path)!=path)
+    if(!std::filesystem::is_directory(path) || crosses_link(path))
         throw std::runtime_error("Mod directory must be a real folder without links or junctions: "+path_text(path));
 }
 void safe_file(const std::filesystem::path& path) {
-    if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path)) ||
-       std::filesystem::canonical(path)!=path)
+    if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path)) || crosses_link(path))
         throw std::runtime_error("Mod files cannot be links, junctions or special files: "+path_text(path));
 }
 bool asset_path(std::string_view path) {

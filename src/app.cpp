@@ -1991,13 +1991,20 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
         if(windows.disc!=saved.disc || windows.enabled_mods!=saved.enabled_mods || windows.refresh_rate!=144 ||
             windows.controller_bindings!=saved.controller_bindings || !windows.discord_presence)
             throw std::runtime_error("Windows settings line endings changed paths or preferences");
-        auto temporary=preferences;temporary+=".tmp";write_text(temporary,"occupied",false);
+        auto temporary=preferences;temporary+=".tmp";std::filesystem::create_directory(temporary);
         auto changed=saved;changed.volume=saved.volume==99?98:99;
         bool rejected=false;try {changed.save(preferences);}catch(const std::exception&) {rejected=true;}
         File preserved(preferences);
         if(!rejected || preserved.read(0,std::size_t(preserved.size()))!=bytes)
             throw std::runtime_error("Failed settings publication damaged saved preferences");
         std::filesystem::remove(temporary);
+    }
+    {
+        auto interrupted=preferences;interrupted+=".tmp";{std::ofstream file(interrupted);file<<"interrupted";}
+        auto changed=saved;changed.volume=37;changed.save(preferences);
+        if(Preferences(true,preferences).volume!=37 || std::filesystem::exists(interrupted))
+            throw std::runtime_error("An interrupted save blocked later settings");
+        saved.save(preferences);
     }
     if(restored.bindings!=saved.bindings || restored.controller_bindings!=saved.controller_bindings || restored.resolution_scale!=saved.resolution_scale || restored.refresh_rate!=144 || !restored.show_fps || restored.aspect()!=32.f/9 || restored.motion_blur ||
        !restored.custom_music || !restored.loop_track || !restored.mute_on_focus_loss || restored.music_folder!=saved.music_folder || restored.antialiasing!=6 || restored.anisotropy!=16 || restored.ambient_occlusion!=3 || restored.ambient_occlusion_strength!=47 ||

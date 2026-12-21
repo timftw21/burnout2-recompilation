@@ -559,9 +559,9 @@ std::string check_render(const std::filesystem::path& directory, bool warp, bool
     run("mip-positive-detail-bias",sampling,unbiased,[](const Image& image){expect(image,32,32,{0,255,0,255});});
     sampling.texture_filter[0]=0x02020000;
     run("mip-disabled-by-minification-filter",sampling,minified,red_pixel);
-    sampling.texture_filter[0]=0x02060000;sampling.texture_control[0]=1U<<6;
+    sampling.texture_filter[0]=0x02060000;sampling.texture_control[0]=256U<<6;
     run("mip-maximum-level",sampling,minified,[](const Image& image){expect(image,32,32,{0,255,0,255});});
-    sampling.texture_control[0]=(1U<<18)|0x0003FFC0;
+    sampling.texture_control[0]=(256U<<18)|0x0003FFC0;
     run("mip-minimum-level",sampling,white,[](const Image& image){expect(image,32,32,{0,255,0,255});});
     sampling.texture_control[0]=0x0003FFF0;
     auto grazing=white;for(auto& vertex:grazing) vertex.uv[0][0]*=64;
@@ -580,7 +580,7 @@ std::string check_render(const std::filesystem::path& directory, bool warp, bool
             // canonicalize that unused descriptor field to zero.
             if((expected>1 && description.MaxAnisotropy!=expected) ||
                description.Filter!=(expected>1?D3D11_FILTER_ANISOTROPIC:D3D11_FILTER_MIN_MAG_MIP_LINEAR) ||
-               description.MipLODBias!=-581.0f/256 || description.MinLOD!=0 || description.MaxLOD!=4095)
+               description.MipLODBias!=-581.0f/256 || description.MinLOD!=0 || description.MaxLOD!=4095.0f/256)
                 throw std::runtime_error(std::format("Anisotropic sampler: filter 0x{:X}, strength {}, bias {}, mip range {}..{}; expected strength {}",
                     unsigned(description.Filter),description.MaxAnisotropy,description.MipLODBias,description.MinLOD,description.MaxLOD,expected));
         });
@@ -1521,8 +1521,9 @@ std::string check_render(const std::filesystem::path& directory, bool warp, bool
         packet(0x1720,{4096});packet(0x1760,{0x1042});
         // A queued scene draw must survive the flush required by the first
         // cubemap copy, just as the game's road draws precede its car.
+        // Its contiguous vertex chunks are one primitive.
         packet(0x288,{4,0x1400});packet(0x1E70,{0});
-        packet(0x17FC,{8});packet(0x1810,{0x03000000});packet(0x17FC,{0});
+        packet(0x17FC,{8});packet(0x1810,{0x01000000});packet(0x1810,{0x01000002});packet(0x17FC,{0});
         packet(0x288,{8,0x1800});packet(0x1E70,{3});
         constexpr std::array<Float4,6> directions{{{1,0,0,1},{-1,0,0,1},{0,1,0,1},{0,-1,0,1},{0,0,1,1},{0,0,-1,1}}};
         const auto sample_face=[&](unsigned face) {

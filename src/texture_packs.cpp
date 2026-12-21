@@ -73,13 +73,13 @@ std::size_t validate_texture_packs(std::span<const ModFile> files) {
 }
 namespace {
 void pack_directory(const std::filesystem::path& path) {
-    if(!std::filesystem::is_directory(path) || std::filesystem::weakly_canonical(path)!=path)
+    if(!std::filesystem::is_directory(path) || crosses_link(path))
         throw std::runtime_error("Texture pack storage must be a real folder without links or junctions.");
 }
 void remove_staging(const std::filesystem::path& path,const std::filesystem::path& root) {
     // Only our uniquely named, direct children of the verified mods folder.
     if(path.parent_path()!=root || !path_text(path.filename()).starts_with(".texture-pack-") ||
-       std::filesystem::weakly_canonical(path)!=path) return;
+       crosses_link(path)) return;
     std::error_code ignored;std::filesystem::remove_all(path,ignored);
 }
 std::array<Vertex,4> pack_quad() {

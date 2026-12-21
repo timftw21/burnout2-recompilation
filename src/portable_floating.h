@@ -148,7 +148,7 @@ template<unsigned Opcode,unsigned Modrm> inline std::uint32_t portable_x87(void*
             }
             else if constexpr(Opcode==0xDF) {
                 const auto integer=extF80_to_i32(value,rounding,true);
-                if(integer<INT16_MIN || integer>INT16_MAX) {softfloat_raiseFlags(softfloat_flag_invalid);fp_store(memory,std::int16_t(INT16_MIN));}
+                if(integer<INT16_MIN || integer>INT16_MAX) {softfloat_exceptionFlags=softfloat_flag_invalid;fp_store(memory,std::int16_t(INT16_MIN));}
                 else {fp_store(memory,static_cast<std::int16_t>(integer));fp_rounded(s,value,i32_to_extF80(integer));}
             } else {const auto result=std::int32_t(extF80_to_i32(value,rounding,true));fp_store(memory,result);fp_rounded(s,value,i32_to_extF80(result));}
         }

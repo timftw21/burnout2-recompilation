@@ -40,28 +40,12 @@ struct Temporary {
     }
     ~Temporary() {std::error_code error;std::filesystem::remove(path,error);}
 };
-#ifdef _WIN32
-bool name_surrogate(const std::filesystem::path& path) {
-    WIN32_FIND_DATAW data{};
-    const auto handle=FindFirstFileExW(path.c_str(),FindExInfoBasic,&data,FindExSearchNameMatch,nullptr,0);
-    if(handle==INVALID_HANDLE_VALUE) return false;
-    FindClose(handle);
-    return (data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(data.dwReserved0);
-}
-#endif
 }
 std::filesystem::path real_folder(const std::filesystem::path& path) {
     auto folder=std::filesystem::absolute(path).lexically_normal();
     if(!folder.has_filename() && folder!=folder.root_path()) folder=folder.parent_path();
-#ifdef _WIN32
-    // Cloud-file and other data reparse points are ordinary folders; only links redirect writes.
-    for(auto part=folder;part.has_relative_path();part=part.parent_path())
-        if(name_surrogate(part)) throw std::runtime_error("Choose a folder that is not reached through a link or junction.");
+    if(crosses_link(folder)) throw std::runtime_error("Choose a folder that is not reached through a link or junction.");
     return std::filesystem::weakly_canonical(folder);
-#else
-    if(std::filesystem::weakly_canonical(folder)!=folder) throw std::runtime_error("Choose a folder that is not reached through a symbolic link.");
-    return folder;
-#endif
 }
 void extract_game_executable(const std::filesystem::path& iso,const std::filesystem::path& directory) {
     Disc disc(iso);const auto executable=verified(disc).executable;
@@ -123,7 +107,7 @@ std::string install_game_files(const std::filesystem::path& iso,const std::files
         if(!MoveFileExW(temporary.path.c_str(),image.c_str(),MOVEFILE_WRITE_THROUGH))
             throw std::runtime_error(std::format("Cannot publish game image (Windows error {}).",GetLastError()));
 #else
-        std::filesystem::create_hard_link(temporary.path,image);
+        publish_new(temporary.path,image);
 #endif
     }
     cancelled();

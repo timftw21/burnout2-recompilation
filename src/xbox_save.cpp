@@ -4,13 +4,6 @@
 #include <algorithm>
 #include <format>
 #include <optional>
-#ifndef _WIN32
-#include <cerrno>
-#include <cstdio>
-#ifdef __linux__
-#include <fcntl.h>
-#endif
-#endif
 
 namespace b2 {
 namespace {
@@ -30,26 +23,12 @@ std::string_view binary_text(Bytes bytes) {
 std::u16string profile_metadata(const std::string& name) {
     return u"\uFEFFName="+utf16(name)+u"\r\nNoCopy=1\r\n";
 }
-void publish_slot(const fs::path& staged,const fs::path& slot) {
-    // An original game save can claim this slot while the import is being prepared.
-#ifdef _WIN32
-    if(MoveFileExW(staged.c_str(),slot.c_str(),0)) return;
-    const std::error_code error(GetLastError(),std::system_category());
-#elif defined(__APPLE__)
-    if(!renamex_np(staged.c_str(),slot.c_str(),RENAME_EXCL)) return;
-    const std::error_code error(errno,std::generic_category());
-#else
-    if(!renameat2(AT_FDCWD,staged.c_str(),AT_FDCWD,slot.c_str(),RENAME_NOREPLACE)) return;
-    const std::error_code error(errno,std::generic_category());
-#endif
-    throw fs::filesystem_error("Could not install the Xbox profile",slot,error);
-}
 }
 
 fs::path xbox_storage_root(const fs::path& override_root) {
     const auto root=fs::absolute(override_root.empty()?data_root()/"data/user":override_root).lexically_normal();
-    if(fs::weakly_canonical(root)!=root) throw std::runtime_error("Native storage path crosses a link or junction");
-    return root;
+    if(crosses_link(root)) throw std::runtime_error("Native storage path crosses a link or junction");
+    return fs::weakly_canonical(root);
 }
 
 fs::path xbox_storage_child(const fs::path& parent,std::string_view name) {
@@ -155,7 +134,8 @@ std::string import_xbox_save(const fs::path& executable,const fs::path& source,c
     try {
         write_text(stage/name,binary_text(profile),false);
         write_text(stage/"SaveMeta.xbx",binary_text(std::as_bytes(std::span(metadata))),false);
-        publish_slot(stage,title/directories[*free_slot]);
+        // An original game save can claim this slot while the import is being prepared.
+        publish_new(stage,title/directories[*free_slot]);
     } catch(...) {
         std::error_code error;
         fs::remove_all(stage,error);

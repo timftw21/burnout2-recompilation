@@ -948,6 +948,12 @@ unsigned check_game_timing(Memory& memory) {
         // Time spent changing scenes/loading is not a backlog of racing steps.
         cycles+=20*frequency;memory.store<std::uint32_t>(0x2510,1);title_timing(cpu,memory);
         require(timing.update && timing.render && !timing.pending,"Loading accumulated unwanted simulation steps");
+        // A long host stall within a race must not fast-forward it.
+        cycles+=20*frequency;unsigned stalled=0;
+        do {title_timing(cpu,memory);stalled+=timing.update;} while(timing.pending);
+        require(stalled==simulation_rate/4 && timing.render,"A host stall fast-forwarded the simulation");
+        cycles+=20*frequency;title_loading(cpu,memory,false);
+        require(timing.loading_steps==simulation_rate/4,"A host stall fast-forwarded the loading screen");
         ++cases;
     }
     return cases;

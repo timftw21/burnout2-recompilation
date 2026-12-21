@@ -1042,3 +1042,76 @@ documented in BUILDING.txt. All six pixel errors matched the November 2
 results on that driver. The filtered border passed on both versions.
 These were offscreen checks. Gameplay and physical Mac hardware remain
 unverified.
+
+Source correctness audit, 2026-12-21
+
+All files in src at release 1.17.5 (816bd85) were read. Behaviour was compared
+with the supported USA executable's original bytes, with 12,303 draws in
+existing private frame captures and with the public references below.
+
+Confirmed defects, all fixed:
+
+1. Link checks compared a path's spelling with its canonical form. On Windows,
+   starting b2.exe through a path with different letter case, a junction or a
+   mapped drive ended with "Native storage path crosses a link or junction",
+   and mod, texture pack and music folders were refused the same way. The
+   checks now look for links, and the data folder is resolved once.
+   Links inside the installation are still refused.
+2. Host stalls became simulation steps. The original main loop at 11036..11161
+   runs one step per frame and never catches up. A dragged title bar, an open
+   file picker or a sleeping PC could fast-forward a race by the whole delay.
+   At most a quarter second of missed steps is now replayed.
+   https://wiki.libsdl.org/SDL3/AppFreezeDuringDrag
+   https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps
+3. NV097 DRAW_ARRAYS chunks were separate primitives. DrawVertices at 2196B0
+   splits more than 256 vertices into contiguous chunks inside one begin/end.
+   A split triangle list stopped the renderer; strips and fans lost triangles.
+   No captured draw reached this case.
+4. Texture mip limits ignored their eight fractional bits. 21E870 shifts
+   MAXMIPLEVEL by 26 for a field that starts at bit 18. Every captured draw
+   uses the full range, so no captured image changes.
+5. A NAME.tmp file left by an interrupted save blocked every later save to that
+   name, including settings, achievements and the first storage.key.
+6. A controller that disappeared before it opened raised an error that ended
+   the game session. It is now skipped.
+7. A zero-length directory pattern matched nothing. The game's FindFirstFile
+   (E1FC7, code at E2036) turns *.* into that pattern. No direct caller of it
+   passing *.* was found.
+   https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/fa8194e0-53ec-413b-8315-e8fa85396fd8
+8. Linux and macOS published new files only through hard links, and imported
+   saves only through exclusive rename. Some file systems lack one or both.
+   Exclusive rename is tried first, then a hard link, then a plain rename
+   after checking that the destination is free. That last step is not atomic.
+   https://man.archlinux.org/man/renameat2.2.en
+9. The portable x87 backend reported a precision exception with an invalid
+   16-bit FIST/FISTP. In 3,200,000 FISTP and FISTTP comparisons with a host
+   x86 CPU, release 1.17.5 set 799,809 wrong exception flags and the fixed
+   code none. All stored values matched in both.
+10. ExSemaphoreObjectType was exported at ordinal 21 instead of 30. The
+   supported executable imports neither.
+
+Left unchanged because no Xbox-specific evidence was found:
+- NtQueryDirectoryFile returns no-more-files, not no-such-file, when the first
+  query of a handle matches nothing.
+- A wait-all with duplicate objects returns invalid-parameter; Windows NT is
+  documented to have a separate invalid-parameter-mix status.
+- Textures rewritten by the CPU without a file read or a new allocation are not
+  re-uploaded. No game path that does this was identified or ruled out.
+
+Verification of the 2026-12-21 fixes
+
+On Windows, all 18 offline diagnostics passed, including 4,500 storage cases.
+All 620 images they produced matched release 1.17.5 byte for byte. The new
+cases cover a 20-second stall, split vertex arrays, fractional mip limits, a
+zero-length directory pattern and a leftover settings .tmp file. b2.exe
+started through a lower-case path, a junction and a mapped drive; release
+1.17.5 failed all three. Setup install, repair and uninstall passed in a
+temporary folder. The CPU component benchmark showed no measurable change.
+
+On Linux, the changed sources compiled with Clang 19. The shared file helpers
+passed 10 of 10 checks on ext4 and on a mounted Windows drive. The complete
+Linux game was not rebuilt: that machine had vkd3d-shader 2.1 and DXVK 3.1.1,
+and the build needs 2.2 and 3.2.1.
+
+Not exercised: gameplay, game FPS, macOS, ARM hardware, and physically
+unplugging a controller while it is being opened.

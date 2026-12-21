@@ -254,11 +254,11 @@ SamplerKey sampler_key(const RenderState& state,unsigned stage,unsigned anisotro
     // The original UI has one mip and disables mip filtering. Enlarged vector
     // artwork needs coverage filtering at its displayed size on both sides of
     // the game's black outline. Its mip chain ends at the original atlas size.
-    if(ui_art) return {address&0x0F0F0F,D3D11_FILTER_MIN_MAG_MIP_LINEAR,0,0,ui_art_mips-1,1,border};
+    if(ui_art) return {address&0x0F0F0F,D3D11_FILTER_MIN_MAG_MIP_LINEAR,0,0,(ui_art_mips-1)*256,1,border};
     if(pack_mips) {
         const auto control=state.textures[stage]?state.texture_control[stage]:0x0003FFC0;
         const auto strength=anisotropy?anisotropy:1U<<((control>>4)&3);
-        return {address&0x0F0F0F,unsigned(strength>1?D3D11_FILTER_ANISOTROPIC:D3D11_FILTER_MIN_MAG_MIP_LINEAR),0,0,pack_mips-1,strength,border};
+        return {address&0x0F0F0F,unsigned(strength>1?D3D11_FILTER_ANISOTROPIC:D3D11_FILTER_MIN_MAG_MIP_LINEAR),0,0,(pack_mips-1)*256,strength,border};
     }
     const auto filter=state.textures[stage]?state.texture_filter[stage]:0x01030000;
     const auto control=state.textures[stage]?state.texture_control[stage]:0x0003FFC0;
@@ -1899,7 +1899,8 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
         sampler.MaxAnisotropy=key[5];
         sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
         sampler.MipLODBias=float(std::bit_cast<std::int32_t>(key[2]))/256;
-        sampler.MinLOD=float(key[3]);sampler.MaxLOD=float(key[4]);
+        // Mip limits have eight fractional bits: SetTextureStageState (21E870) shifts a level by 26, not 18.
+        sampler.MinLOD=float(key[3])/256;sampler.MaxLOD=float(key[4])/256;
         ComPtr<ID3D11SamplerState> native;
         checked(r.device->CreateSamplerState(&sampler,&native),"Sampler state");
         prepared.samplers_[i]=r.sampler_states.emplace(key,std::move(native)).first->second.Get();

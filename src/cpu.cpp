@@ -63,6 +63,12 @@ bool title_hud_gauges(Memory& memory) {
     }
     return false;
 }
+// The original loop (11036..11161) runs one step per frame and never catches up. Replay
+// up to a quarter second of missed steps for slow frames; drop longer host stalls, such
+// as a dragged window, an open file picker or a sleeping PC.
+static std::uint64_t due_steps(std::uint64_t elapsed,std::uint64_t frequency,unsigned rate) {
+    return std::min<std::uint64_t>(elapsed/frequency,rate/4);
+}
 void title_timing(Cpu& cpu,Memory& memory) {
     auto& timing=*cpu.game_timing;
     constexpr std::uint64_t frequency=733333333;
@@ -79,7 +85,7 @@ void title_timing(Cpu& cpu,Memory& memory) {
         // first update: a presentation paced at the original rate then keeps every frame far from a step
         // boundary, so timing jitter cannot produce 0- and 2-update frames.
         const auto elapsed=changed?frequency+frequency/2:timing.remainder+(cycles-timing.last_cycles)*rate;
-        timing.pending=elapsed/frequency;timing.remainder=elapsed%frequency;
+        timing.pending=due_steps(elapsed,frequency,rate);timing.remainder=elapsed%frequency;
         timing.last_cycles=cycles;timing.started=true;
         timing.scene=scene;timing.loading=loading;
     }
@@ -97,7 +103,7 @@ void title_loading(Cpu& cpu,Memory& memory,bool update) {
         const auto elapsed=timing.loading_started?cycles-timing.loading_cycles:frequency/rate;
         const auto accumulated=timing.loading_started?timing.loading_remainder+elapsed*rate:frequency+frequency/2;
         if(!timing.loading_started) timing.loading_fade_error=0;
-        timing.loading_steps=static_cast<std::uint32_t>(accumulated/frequency);
+        timing.loading_steps=static_cast<std::uint32_t>(due_steps(accumulated,frequency,rate));
         timing.loading_remainder=accumulated%frequency;
         timing.loading_delta=float(double(elapsed)/frequency);
         timing.loading_cycles=cycles;timing.loading_started=true;

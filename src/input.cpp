@@ -99,7 +99,8 @@ void Input::refresh() {
         const auto slot=filtered_?devices_.begin()+(selected-device_ids_.begin()):std::ranges::find(devices_,nullptr);
         if(slot==devices_.end()) break;
         *slot=SDL_OpenGamepad(ids[i]);
-        if(!*slot) {SDL_free(ids);throw std::runtime_error(SDL_GetError());}
+        // A controller can disappear before it opens. Only a diagnostic's own device is required.
+        if(!*slot && filtered_) {SDL_free(ids);throw std::runtime_error(SDL_GetError());}
     }
     SDL_free(ids);
     updated_=0;

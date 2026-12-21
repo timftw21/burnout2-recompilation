@@ -38,6 +38,10 @@ inline void copy_text(char* output,std::size_t capacity,std::string_view text) {
     std::memcpy(output,text.data(),text.size());output[text.size()]=0;
 }
 std::filesystem::path utf8_path(std::string_view text);
+// True when a link or junction redirects any part of an absolute path. Letter case and short names do not matter.
+bool crosses_link(const std::filesystem::path& path);
+// Rename without replacing an existing destination.
+void publish_new(const std::filesystem::path& staged,const std::filesystem::path& output);
 std::string json(std::string_view text);
 std::string hex32(std::uint32_t value);
 std::string hex_bytes(Bytes bytes);

@@ -64,7 +64,7 @@ bool music_file(const std::filesystem::path& path) {
 }
 std::filesystem::path safe_directory(const std::filesystem::path& path) {
     const auto absolute=std::filesystem::absolute(path).lexically_normal();
-    if(std::filesystem::weakly_canonical(absolute)!=absolute) throw std::runtime_error("Music cache must not cross a link or junction.");
+    if(crosses_link(absolute)) throw std::runtime_error("Music cache must not cross a link or junction.");
     return absolute;
 }
 bool owned_cache(const std::filesystem::path& directory) {
