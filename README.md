@@ -22,16 +22,16 @@ I'll try to respond in a timely manner. This is an independent fan project, unaf
 Yes, AI (Codex) assisted in the development of this project. No, this project was not blindly thrown together.
 If you're skeptical, I implore you to try the recompilation for yourself. I take quality control quite seriously!👀
 
-## What's new in 1.17.5
+## What's new in 1.18.0
 
-- **Higher resolutions.** Choose 5× (3200 × 2400) or 6× (3840 × 2880) internal resolution.
-- **Discord Rich Presence** now shows the game mode you're playing.
-- **CRT TV filter.** In Graphics, set **Display filter** to **CRT TV** for scanlines,
-  an RGB grille and gentle screen curvature.
-- **32:9 support.** Choose **Super ultrawide (32:9)** in Graphics for a wider camera view.
-- **Fullscreen fix.** Displays wider than 4096 pixels no longer cause a crash
-  when you enter fullscreen or restart with fullscreen enabled.
-- **HUD text.** Outlines on race times and other text are more even at 16:9, 21:9 and 32:9.
+- **16:10 support.** Choose **Graphics → Aspect ratio → Widescreen (16:10)** for
+  displays such as the Steam Deck's 1280 × 800 screen. The camera and HUD adapt
+  in both single-player and split-screen. Existing aspect ratio settings are preserved.
+- **Faster builds from source.** A clean Windows Release build took 3 minutes
+  47 seconds, down from 12 minutes 18 seconds in a three-worker test on a
+  Ryzen 5 5600X. That's a 69% reduction in build time.
+- **Saves and controllers.** An interrupted settings save no longer blocks later
+  saves. The game also handles controllers that disconnect during setup.
 
 Coming from a source build? See [Updating between releases](#updating-between-releases)
 to keep your saves. Your own USA or European Xbox XISO is required. Game files are not included.
@@ -81,7 +81,7 @@ support is still being tested.
 - Saved settings for display, audio and controls, with refresh rates from 60 Hz
   through **Unlimited**. High-refresh gameplay and menus keep normal game speed.
 - Custom keyboard and controller bindings, and 1×–6× internal resolution.
-- Native 16:9, 21:9 and 32:9 cameras with the HUD's original proportions
+- Native 16:9, 16:10, 21:9 and 32:9 cameras with the HUD's original proportions
   and edge placement.
 - Adjustable camera FOV from 50% to 150%, with the original view at 100%.
 - Optional MSAA or FXAA antialiasing and anisotropic filtering up to 16×.
@@ -163,9 +163,9 @@ leave the compatibility-tool override off. Steam Deck support is experimental.
 You need macOS 15 Sequoia or newer and a Mac with a Metal 3 GPU.
 
 1. On an M-series Mac, download [Burnout2-macOS-AppleSilicon.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-AppleSilicon.dmg).
-   On an Intel Mac, [build 1.17.5 from source](BUILDING.txt) for the latest changes.
+   On an Intel Mac, [build 1.18.0 from source](BUILDING.txt) for the latest changes.
    The [1.16.0 Intel DMG](https://github.com/timftw21/burnout2-recompilation/releases/download/v1.16.0/Burnout2-macOS-Intel.dmg)
-   is still available, but lacks the save fixes from 1.17.1 and the changes in 1.17.5.
+   is still available, but lacks the save fixes from 1.17.1 and later updates.
 2. Open it and drag **Burnout 2 Recompilation** to **Applications**.
 3. Open the app. The app is not notarized by Apple, so macOS blocks the first
    launch: open **System Settings → Privacy & Security**, click **Open Anyway**
