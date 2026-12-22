@@ -334,7 +334,8 @@ the full editor is not required. If Microsoft requests a restart, restart Window
 and rerun Install.cmd. First setup requires internet access and several GB of
 free storage. There is no prerequisite package manager or manual PATH setup.
 
-The builder uses the native b2-tool to extract and verify the game executable
+The builder builds b2-tool in the same folder as the game so both stages reuse
+their shared libraries. It uses b2-tool to extract and verify the game executable
 and read the effects image. It prepares data/local, configures and builds Release,
 and updates game-file locations beside b2.exe after a successful build.
 Other settings and saves are preserved. Use an Xbox XISO image;
@@ -685,10 +686,11 @@ mods from build/windows/Release into an empty folder and install there.
 With V-sync enabled, display rates are limited by the
 monitor's refresh rate; lower selected rates keep their cap.
 
-Release uses clang-cl, Ninja and parallel ThinLTO with a 3 GiB linker cache per
-executable. The generated CPU shards share a precompiled header and emit direct
-fallthrough for consecutive instructions. Real branches and diagnostic checkpoints
-remain explicit. Unchanged builds reuse compilation and link output. When upgrading
+Release uses clang-cl and Ninja. The host code, dispatch table and tool use
+parallel ThinLTO with a 3 GiB linker cache per executable. The compiler optimizes
+the generated CPU files directly into native objects while b2-tool compiles
+shaders. They share a precompiled header and retain profile and AVX2 options.
+Unchanged builds reuse compilation and link output. When upgrading
 an existing Visual Studio build, Build.cmd refreshes CMake's configuration while
 preserving game files, settings and saves.
 For a manual upgrade from the Visual Studio generator, run
@@ -716,9 +718,11 @@ Static CPU generation
 B2_XBE enables ahead-of-time generation from entry, main, verified startup roots
 and original constructor tables. Discovery follows direct calls, bounded switches
 and installed static callbacks with a 16 KiB decoder cache. Limits: 65536 functions,
-4096 instructions per function, 2097152 instructions total, 256 MiB source, 512
-stable compilation shards. Unchanged shards keep their timestamps. There is no
-runtime decoder, JIT or interpreter fallback.
+4096 instructions per function, 2097152 instructions total, 256 MiB source.
+CMake uses 96 stable compilation shards. Unchanged shards keep their timestamps.
+Straight-line initializers with identical operations can share a native function
+body. Each entry keeps its original address, fixed memory operands and diagnostic
+checkpoint. There is no runtime decoder, JIT or interpreter fallback.
 
 Coverage reports:
 build/windows/generated/Release/native_cpu.cpp.json

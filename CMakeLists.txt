@@ -100,12 +100,13 @@ endforeach()
 
 configure_file(cmake/target.h.in generated/target.h @ONLY)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/knowledge/facts.json" facts_json)
-string(JSON kernel_name_count LENGTH "${facts_json}" executable KERNEL_EXPORT_NAMES value items)
+string(JSON exports GET "${facts_json}" executable KERNEL_EXPORT_NAMES value items)
+string(JSON kernel_name_count LENGTH "${exports}")
 math(EXPR kernel_name_last "${kernel_name_count} - 1")
 set(kernel_names "")
 foreach(index RANGE ${kernel_name_last})
-    string(JSON ordinal GET "${facts_json}" executable KERNEL_EXPORT_NAMES value items ${index} 0)
-    string(JSON name GET "${facts_json}" executable KERNEL_EXPORT_NAMES value items ${index} 1)
+    string(JSON ordinal GET "${exports}" ${index} 0)
+    string(JSON name GET "${exports}" ${index} 1)
     string(APPEND kernel_names "    case ${ordinal}: return \"${name}\";\n")
 endforeach()
 configure_file(cmake/kernel_names.h.in generated/kernel_names.h @ONLY)
@@ -145,7 +146,7 @@ if(NOT WIN32)
     target_link_libraries(b2-lua PRIVATE m)
 endif()
 
-add_library(b2-core STATIC src/file.cpp src/disc.cpp src/installation.cpp src/mods.cpp src/mod_scripts.cpp src/xbe.cpp src/assets.cpp src/tracks.cpp src/effects.cpp src/crypto.cpp src/performance.cpp src/achievements.cpp)
+add_library(b2-core STATIC src/file.cpp src/disc.cpp src/installation.cpp src/mods.cpp src/mod_scripts.cpp src/xbe.cpp src/assets.cpp src/tracks.cpp src/effects.cpp src/crypto.cpp src/performance.cpp src/achievements.cpp src/cpu_errors.cpp)
 target_link_libraries(b2-core PRIVATE b2-lua)
 target_include_directories(b2-core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WIN32)
@@ -381,7 +382,9 @@ if(B2_XBE)
         endif()
     endforeach()
     set(native_shards "")
-    foreach(index RANGE 0 511)
+    set(native_shard_count 96)
+    math(EXPR last_shard "${native_shard_count} - 1")
+    foreach(index RANGE 0 ${last_shard})
         if(index LESS 10)
             set(suffix "0${index}")
         else()
@@ -393,7 +396,7 @@ if(B2_XBE)
     add_custom_command(OUTPUT "${native_stamp}"
         BYPRODUCTS "${native_cpu}" "${native_cpu}${b2_generated_assembly}" "${native_cpu}.h" "${native_cpu}.json" ${native_shards}
         COMMAND b2-tool batch "${B2_XBE}" "${CMAKE_CURRENT_BINARY_DIR}/generated/cpu-seeds.txt"
-            65536 4096 "${native_cpu}" --replace --allow-partial ${b2_batch_options} --shards 512 --report "${native_cpu}.json"
+            65536 4096 "${native_cpu}" --replace --allow-partial ${b2_batch_options} --shards ${native_shard_count} --report "${native_cpu}.json"
         COMMAND "${CMAKE_COMMAND}" -E touch "${native_stamp}"
         DEPENDS b2-tool "${B2_XBE}" "${CMAKE_CURRENT_BINARY_DIR}/generated/cpu-seeds.txt"
         VERBATIM)
@@ -415,7 +418,12 @@ if(B2_XBE)
             src/tool.cpp src/shader_compiler.cpp src/shaders.cpp src/ambient_occlusion.cpp src/vertex_program.cpp src/xbe.cpp src/file.cpp
         VERBATIM)
     add_custom_target(b2-shaders-generated DEPENDS "${native_shader_stamp}")
-    add_executable(b2 WIN32 src/main.cpp src/cpu_checks.cpp ${b2_reference_assembly} "${native_cpu}" "${native_cpu}${b2_generated_assembly}" ${native_shards} "${native_shaders}")
+    # CPU compilation can start as soon as the batch is ready, while the
+    # offline shader compiler is still building the shader bank.
+    add_library(b2-native OBJECT "${native_cpu}${b2_generated_assembly}" ${native_shards})
+    add_dependencies(b2-native b2-native-generated)
+    target_link_libraries(b2-native PRIVATE b2-core)
+    add_executable(b2 WIN32 src/main.cpp src/cpu_checks.cpp ${b2_reference_assembly} "${native_cpu}" "${native_shaders}")
     # Keep the same argc/argv diagnostics entry without allocating a console.
     if(WIN32)
         target_sources(b2 PRIVATE resources/b2.rc resources/b2.manifest)
@@ -430,17 +438,17 @@ if(B2_XBE)
             "${CMAKE_CURRENT_BINARY_DIR}/resources" "$<TARGET_FILE_DIR:b2>/resources")
     endif()
     # Share the CPU header across all shards without embedding installation paths.
-    target_precompile_headers(b2 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:<cpu.h$<ANGLE-R>>")
+    target_precompile_headers(b2-native PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:<cpu.h$<ANGLE-R>>")
     # File-specific object paths split /MP batches; schedule them through two
     # shared compiler workers instead of starting each compilation in sequence.
-    set_target_properties(b2 PROPERTIES
+    set_target_properties(b2-native PROPERTIES
         VS_GLOBAL_UseMultiToolTask true
         VS_GLOBAL_EnableClServerMode true
         VS_GLOBAL_EnforceProcessCountAcrossBuilds true
         VS_GLOBAL_MultiProcMaxCount 2)
     target_include_directories(b2 PRIVATE "$<$<COMPILE_LANGUAGE:RC>:${CMAKE_CURRENT_SOURCE_DIR}/resources>")
     add_dependencies(b2 b2-native-generated b2-shaders-generated)
-    target_link_libraries(b2 PRIVATE b2-core b2-graphics b2-cpu b2-app SDL3::SDL3-static)
+    target_link_libraries(b2 PRIVATE b2-native b2-core b2-graphics b2-cpu b2-app SDL3::SDL3-static)
     target_compile_definitions(b2 PRIVATE B2_FINITE_ADDRESS=${finite_address} B2_COMPARE_ADDRESS=${compare_address})
     if(WIN32)
         # The Windows setup payload: an explicit whitelist without media, saves,
@@ -452,7 +460,7 @@ if(B2_XBE)
         include(InstallRequiredSystemLibraries)
     endif()
 else()
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/gui_shaders.h"
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/gui_shaders.h" CONTENT
         "#pragma once\n#include <string_view>\nnamespace b2 {inline constexpr std::string_view gui_vertex_source{},gui_pixel_source{};}\n")
 endif()
 
@@ -474,7 +482,7 @@ if(WIN32 AND B2_INSTALLER_PAYLOAD AND B2_INSTALLER_MANIFEST)
         "${B2_INSTALLER_PAYLOAD}" "${B2_INSTALLER_MANIFEST}" "${CMAKE_CURRENT_SOURCE_DIR}/resources/b2.ico")
 endif()
 
-foreach(target IN ITEMS b2-core b2-portable-cpu b2-cpu b2-input b2-graphics b2-app b2-tool b2)
+foreach(target IN ITEMS b2-core b2-portable-cpu b2-cpu b2-input b2-graphics b2-app b2-tool b2-native b2)
     if(NOT TARGET ${target})
         continue()
     endif()
@@ -483,10 +491,10 @@ foreach(target IN ITEMS b2-core b2-portable-cpu b2-cpu b2-input b2-graphics b2-a
         if(B2_AVX2 AND NOT b2_portable_default)
             target_compile_options(${target} PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:/arch:AVX2>")
         endif()
+        if(target STREQUAL "b2-native" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/MP2>")
+        endif()
         if(target STREQUAL "b2")
-            if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-                target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/MP2>")
-            endif()
             target_link_options(${target} PRIVATE "$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF>")
         endif()
     endif()
@@ -544,7 +552,7 @@ if(B2_PROFILE_GENERATE OR B2_PROFILE_USE)
     endif()
     # Train and optimize game code only. The tool's shader_binary compiles HLSL,
     # while the same symbol in the game reads the generated bytecode bank.
-    foreach(target IN ITEMS b2-core b2-portable-cpu b2-cpu b2-input b2-graphics b2-app b2)
+    foreach(target IN ITEMS b2-core b2-portable-cpu b2-cpu b2-input b2-graphics b2-app b2-native b2)
         if(TARGET ${target})
             target_compile_options(${target} PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:${b2_profile_option}>")
         endif()
@@ -552,6 +560,9 @@ if(B2_PROFILE_GENERATE OR B2_PROFILE_USE)
 endif()
 
 if(b2_ipo_supported)
+    # The generated shards are already optimized by the compiler. Keep them
+    # as native objects so linking needn't optimize every guest function again.
+    # The dispatch table stays in b2 for inlining into the host call path.
     foreach(target IN ITEMS b2-core b2-portable-cpu b2-cpu b2-input b2-graphics b2-app b2-tool b2)
         if(TARGET ${target})
             set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)

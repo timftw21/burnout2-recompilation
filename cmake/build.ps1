@@ -213,11 +213,19 @@ try {
     Show-Status 'Checking and preparing build requirements...'
     Initialize-WindowsTools
     $toolchain = @("-DCMAKE_C_COMPILER=$clang", "-DCMAKE_CXX_COMPILER=$clang", "-DCMAKE_MAKE_PROGRAM=$ninja")
-    $bootstrap = Join-Path $buildRoot 'bootstrap'
+    # Bootstrap in the final build tree so both stages share the tool, core
+    # libraries and dependencies. Keep an existing game configuration intact.
+    $buildDirectory = Join-Path $buildRoot 'windows'
+    $localDirectory = Join-Path $projectRoot 'data\local'
+    $localXbe = Join-Path $localDirectory 'default.xbe'
+    $localEffects = Join-Path $localDirectory 'b2distfx.bin'
+    $gameOptions = @('--preset', 'windows', "-DB2_XBE=$localXbe", "-DB2_EFFECTS=$localEffects") + $toolchain
+    $haveInputs = (Test-Path -LiteralPath $localXbe -PathType Leaf) -and (Test-Path -LiteralPath $localEffects -PathType Leaf)
+    $readerOptions = if ($haveInputs) { $gameOptions } else { @('--preset', 'windows', '-DB2_XBE=') + $toolchain }
     Set-Stage 2
-    Configure-Step 'Preparing the build tools...' $bootstrap (@('--preset', 'windows', '-B', $bootstrap, '-DB2_XBE=') + $toolchain)
-    Run-Step 'Building the game-file reader...' $cmake @('--build', $bootstrap, '--config', 'Release', '--target', 'b2-tool', '--parallel', '6') -Build
-    $tool = Join-Path $bootstrap 'Release\b2-tool.exe'
+    Configure-Step 'Preparing the build tools...' $buildDirectory $readerOptions
+    Run-Step 'Building the game-file reader...' $cmake @('--build', '--preset', 'release', '--target', 'b2-tool') -Build
+    $tool = Join-Path $gameDirectory 'b2-tool.exe'
     $importDirectory = Join-Path $logRoot ([Guid]::NewGuid().ToString())
     [IO.Directory]::CreateDirectory($importDirectory) | Out-Null
     $importXbe = Join-Path $importDirectory 'default.xbe'
@@ -226,14 +234,11 @@ try {
     Run-Step 'Reading the game executable...' $tool @('extract', $DiscImage, 'default.xbe', $importXbe)
     Run-Step 'Verifying the supported game version...' $tool @('verify', $importXbe)
     Run-Step 'Reading the sound effects...' $tool @('extract', $DiscImage, 'data/b2distfx.bin', $importEffects)
-    $localDirectory = Join-Path $projectRoot 'data\local'
     [IO.Directory]::CreateDirectory($localDirectory) | Out-Null
-    $localXbe = Join-Path $localDirectory 'default.xbe'
-    $localEffects = Join-Path $localDirectory 'b2distfx.bin'
     Copy-Changed $importXbe $localXbe
     Copy-Changed $importEffects $localEffects
     Set-Stage 4
-    Configure-Step 'Preparing the game build...' (Join-Path $buildRoot 'windows') (@('--preset', 'windows', "-DB2_XBE=$localXbe", "-DB2_EFFECTS=$localEffects") + $toolchain)
+    if (!$haveInputs) { Configure-Step 'Preparing the game build...' $buildDirectory $gameOptions }
     Set-Stage 5
     Run-Step 'Building the game. The first build can take a while...' $cmake @('--build', '--preset', 'release') -Build
     Set-Stage 6

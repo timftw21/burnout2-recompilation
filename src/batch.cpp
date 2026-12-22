@@ -22,12 +22,35 @@ struct Unit {
     std::vector<std::uint32_t> static_callbacks;
     std::vector<std::uint32_t> indirect_slots;
     std::vector<std::pair<std::uint32_t,std::uint32_t>> callback_stores;
-    bool floating = false;
+    bool floating = false, fixed = false;
     bool clock = false, traps = false;
 };
 constexpr std::uint32_t total_instruction_limit = 2097152;
 constexpr std::size_t source_limit = 256 * 1024 * 1024;
 std::string symbol(std::uint32_t address) { return std::format("guest_{:08X}", address); }
+// Compare the entire lowered body, never just the instruction mnemonics.
+// Each original address retains its own callable symbol and immutable operands.
+std::string fixed_source(LoweredFunction& lowered,std::map<std::string,std::uint32_t>& bodies) {
+    const auto address=lowered.fixed_addresses.front();
+    const auto [body,first]=bodies.try_emplace(std::move(lowered.fixed_body),address);
+    const auto name=std::format("leaf_{:08X}",body->second);
+    const auto data=std::format("addresses_{:08X}",address);
+    std::ostringstream out;
+    if(first) out << lowered.source;
+    out << "__declspec(noinline) void " << name << "(Cpu& cpu,Memory& memory,const std::uint32_t* addresses)";
+    if(first) out << body->first;
+    else out << ";\n";
+    out << "constexpr std::uint32_t " << data << "[]={";
+    for(const auto value:lowered.fixed_addresses) out << value << "U,";
+    out << "};\nvoid " << symbol(address) << "(Cpu& cpu,Memory& memory) { " << name << "(cpu,memory," << data << "); }\n";
+    if(lowered.floating) {
+        out << "__declspec(noinline) void enter_" << name << "(Cpu& cpu,Memory& memory,const std::uint32_t* addresses)";
+        if(first) out << " { FloatingScope scope(cpu.floating); " << name << "(cpu,memory,addresses); }\n";
+        else out << ";\n";
+        out << std::format("void entry_{:08X}",address) << "(Cpu& cpu,Memory& memory) { enter_" << name << "(cpu,memory," << data << "); }\n";
+    }
+    return std::move(out).str();
+}
 void addresses(std::ostream& out, std::span<const std::uint32_t> values) {
     out << '[';
     for (std::size_t i = 0; i < values.size(); ++i) {
@@ -48,6 +71,7 @@ Batch recompile_batch(Xbe& image, std::span<const std::uint32_t> seeds,
     if(shard_count>512 || (shard_count && header_name.empty())) throw std::runtime_error("Sharding needs 1..512 files and a header name");
     Decoder decoder;
     std::map<std::uint32_t, Unit> units;
+    std::map<std::string,std::uint32_t> fixed_bodies;
     std::set<std::uint32_t> scheduled;
     std::deque<std::uint32_t> pending;
     std::set<std::uint32_t> called_slots;
@@ -96,8 +120,9 @@ Batch recompile_batch(Xbe& image, std::span<const std::uint32_t> seeds,
             }
             std::ranges::sort(unit.calls);
             unit.calls.erase(std::unique(unit.calls.begin(), unit.calls.end()), unit.calls.end());
-            auto lowered = lower(function,true,portable);
-            unit.source = std::move(lowered.source);
+            auto lowered = lower(function,true,portable,true);
+            unit.fixed=!lowered.fixed_addresses.empty();
+            unit.source = unit.fixed?fixed_source(lowered,fixed_bodies):std::move(lowered.source);
             // A small unfused reference for the matrix routine sampled in races.
             // Offline diagnostics compare identical original instructions, not a
             // replacement mathematical formula or a different precision model.
@@ -209,7 +234,7 @@ Batch recompile_batch(Xbe& image, std::span<const std::uint32_t> seeds,
             auto& destination=shard_count?pieces[shard_for(address)]:source;
             destination << unit.source;
             helpers.insert(unit.native_helpers.begin(),unit.native_helpers.end());
-            if(unit.floating) destination << "void entry_" << std::format("{:08X}",address)
+            if(unit.floating && !unit.fixed) destination << "void entry_" << std::format("{:08X}",address)
                 << "(Cpu& cpu,Memory& memory) { FloatingScope scope(cpu.floating); " << symbol(address) << "(cpu,memory); }\n";
         }
         for(const auto address : missing) {

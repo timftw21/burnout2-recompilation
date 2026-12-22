@@ -63,6 +63,27 @@ bool batchable_x87(const Instruction& instruction) {
     }
     return true;
 }
+// Static initializers often differ only in the addresses of their operands.
+// Restrict sharing to straight-line leaves that access fixed locations. The
+// normal emitter still lowers every operation, including x87 provenance.
+bool fixed_leaf(const Function& function) {
+    if(function.budget_exhausted || function.edges.size()!=1 || function.edges.front().kind!="return" ||
+       function.instructions.rbegin()->second.decoded.mnemonic!=ZYDIS_MNEMONIC_RET) return false;
+    bool memory=false;
+    for(const auto& [pc,instruction]:function.instructions) {
+        const auto& ins=instruction.decoded;
+        if(ins.mnemonic==ZYDIS_MNEMONIC_RET) continue;
+        if(ins.mnemonic!=ZYDIS_MNEMONIC_MOV && !batchable_x87(instruction)) return false;
+        for(unsigned i=0;i<ins.operand_count_visible;++i) {
+            const auto& operand=instruction.operands[i];
+            if(operand.type!=ZYDIS_OPERAND_TYPE_MEMORY) continue;
+            if(operand.mem.base!=ZYDIS_REGISTER_NONE || operand.mem.index!=ZYDIS_REGISTER_NONE ||
+               operand.mem.segment!=ZYDIS_REGISTER_DS) return false;
+            memory=true;
+        }
+    }
+    return memory;
+}
 bool batchable_mmx_copy(const Instruction& instruction) {
     const auto& ins=instruction.decoded;
     if(ins.opcode_map!=ZYDIS_OPCODE_MAP_0F || ins.address_width!=32 ||
@@ -121,6 +142,7 @@ constexpr std::pair<std::uint32_t,std::string_view> pause_row_sites[]={
 class Emitter {
 public:
     bool portable=false;
+    std::vector<std::uint32_t> fixed_addresses;
     std::set<unsigned> used, dirty;
     bool uses_flags = false, writes_flags = false;
     bool calls = false;
@@ -151,7 +173,12 @@ public:
             const auto base=read_reg(operand.mem.base);
             return "(cpu.world_view && cpu.world_view->manager=="+base+" ? cpu.world_view->list : std::uint32_t("+base+"+0x2C8U))";
         }
-        std::string value = constant(operand.mem.disp.has_displacement ? static_cast<std::uint32_t>(operand.mem.disp.value) : 0);
+        const auto displacement=operand.mem.disp.has_displacement ? static_cast<std::uint32_t>(operand.mem.disp.value) : 0;
+        if(!fixed_addresses.empty()) {
+            fixed_addresses.push_back(displacement);
+            return std::format("addresses[{}]",fixed_addresses.size()-1);
+        }
+        std::string value = constant(displacement);
         if (operand.mem.base != ZYDIS_REGISTER_NONE) value += " + " + read_reg(operand.mem.base);
         if (operand.mem.index != ZYDIS_REGISTER_NONE)
             value += " + " + read_reg(operand.mem.index) + " * " + std::to_string(operand.mem.scale) + 'U';
@@ -342,7 +369,9 @@ public:
             body << "ram.access(fp_address," << memory->size/8 << ");\n";
         }
         if (!control) {
-            body << "    cpu.floating.instruction=" << constant(instruction.address) << ";\n"
+            const auto pc=fixed_addresses.empty()?constant(instruction.address):
+                std::format("addresses[0]+{}U",instruction.address-fixed_addresses.front());
+            body << "    cpu.floating.instruction=" << pc << ";\n"
                  << "    cpu.floating.opcode=" << (((ins.opcode&7U)<<8)|((3U<<6)|(ins.raw.modrm.reg<<3)|ins.raw.modrm.rm)) << "U;\n"
                  << "    cpu.floating.code_selector=cpu.cs_selector;\n";
             if (memory) {
@@ -514,7 +543,8 @@ public:
              (ins.attributes & (ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS))))
             throw std::runtime_error("Instruction prefixes need an implementation");
         if(labels.contains(instruction.address)) body << label(instruction.address) << ": ";
-        body << "{ // " << instruction.text << '\n';
+        if(fixed_addresses.empty()) body << "{ // " << instruction.text << '\n';
+        else body << "{\n";
         if(instruction.address==0x1275D) {
             if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="741C") throw std::runtime_error("Crash medal completion signature changed");
             // 12650 has finished awarding this run's medal at [esi+78].
@@ -1130,7 +1160,7 @@ public:
                 else if (instruction.target()) body << "guest_" << std::format("{:08X}", *instruction.target()) << "(cpu, memory);\n";
                 else body << "b2::invoke_native(cpu,memory,target);\n";
                 body << "    if (cpu.eip != " << constant(next)
-                 << ") throw std::runtime_error(\"Unexpected return from call at " << hex32(instruction.address) << "\");\n"
+                 << ") b2::unexpected_return(" << constant(instruction.address) << ");\n"
                  << "    restore();\n";
             };
             if(instruction.address==0xC0042 || instruction.address==0xC0361) {
@@ -1369,7 +1399,7 @@ public:
 };
 }
 
-LoweredFunction lower(const Function& function,bool fuse_floating,bool portable) {
+LoweredFunction lower(const Function& function,bool fuse_floating,bool portable,bool share_leaves) {
     LoweredFunction result;
     auto api=std::ranges::find(native_apis,function.entry,&NativeApi::address);
     if(api==native_apis.end()) {
@@ -1393,7 +1423,9 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
     }
     Emitter emitter;
     emitter.portable=portable;
-    emitter.labels.insert(function.entry);
+    const bool fixed=share_leaves && fixed_leaf(function);
+    if(fixed) emitter.fixed_addresses.push_back(function.entry);
+    else emitter.labels.insert(function.entry);
     for(const auto& site:music_sites) if(const auto found=function.instructions.find(site.address);found!=function.instructions.end()) {
         if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=site.bytes ||
            (site.repeat_target && !function.instructions.contains(site.repeat_target)))
@@ -1464,7 +1496,7 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
         if(following==function.instructions.end() || following->first!=next) emitter.labels.insert(next);
     }
     emitter.calls=!emitter.loop_headers.empty();
-    if(fuse_floating && !portable) {
+    if(fuse_floating && !portable && !fixed) {
         auto targets=emitter.labels;
         for(const auto& edge:function.edges) if(edge.to) targets.insert(*edge.to);
         for(auto current=function.instructions.begin();current!=function.instructions.end();) {
@@ -1494,10 +1526,11 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
     }
     if (!result.issues.empty()) return result;
     std::ostringstream out;
-    for(const auto& [name,declaration] : emitter.native_declarations) out << declaration;
-    out << "void guest_" << std::format("{:08X}", function.entry) << "(Cpu& cpu, [[maybe_unused]] Memory& memory) {\n";
+    for(const auto& [name,declaration] : emitter.native_declarations) result.source+=declaration;
+    if(!fixed) out << "void guest_" << std::format("{:08X}", function.entry) << "(Cpu& cpu, [[maybe_unused]] Memory& memory) ";
+    out << "{\n";
     out << "    [[maybe_unused]] const auto ram=memory.primary();\n";
-    out << "    if(b2::checkpoint_due(cpu)) b2::checkpoint(cpu," << constant(function.entry) << ");\n";
+    out << "    if(b2::checkpoint_due(cpu)) b2::checkpoint(cpu," << (fixed?"addresses[0]":constant(function.entry)) << ");\n";
     if(function.entry==0x4C9F0) {
         std::string prefix;auto pc=function.entry;
         while(prefix.size()<30 && function.instructions.contains(pc)) {
@@ -1593,7 +1626,7 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
             out << "    };\n";
         }
     }
-    out << "    goto " << label(function.entry) << ";\n";
+    if(!fixed) out << "    goto " << label(function.entry) << ";\n";
     out << emitter.body.str();
     if(emitter.returns) {
         out << "done:\n";
@@ -1602,7 +1635,10 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable)
         if (emitter.writes_flags) out << "    cpu.flags = flags;\n";
     }
     out << "}\n";
-    result.source = out.str();
+    if(fixed) {
+        result.fixed_addresses=std::move(emitter.fixed_addresses);
+        result.fixed_body=std::move(out).str();
+    } else result.source+=out.str();
     result.floating=emitter.floating;
     result.native_helpers=std::move(emitter.native_helpers);
     return result;

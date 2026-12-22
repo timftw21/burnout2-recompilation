@@ -121,30 +121,16 @@ struct Cpu {
 
 class NativeBoundary : public std::runtime_error {
 public:
-    NativeBoundary(std::uint32_t address, std::string_view reason)
-        : std::runtime_error(std::format("Native boundary at 0x{:08X}: {}", address, reason)), address(address) {}
+    NativeBoundary(std::uint32_t address, std::string_view reason);
     const std::uint32_t address;
 };
 inline bool checkpoint_due(Cpu& cpu) {
     const bool expired = cpu.preempt && !--cpu.quantum_remaining;
     return cpu.diagnostic || expired;
 }
-inline void checkpoint(Cpu& cpu, std::uint32_t address) {
-    cpu.eip = address;
-    if (cpu.diagnostic) {
-        auto& diagnostic = *cpu.diagnostic;
-        if(address==diagnostic.break_address && !--diagnostic.break_hit)
-            throw NativeBoundary(address,"execution diagnostic breakpoint reached");
-        if (!diagnostic.remaining) throw NativeBoundary(address, "execution diagnostic budget exhausted");
-        --diagnostic.remaining;
-        diagnostic.reached_watch|=address==diagnostic.watch_address;
-        diagnostic.history[diagnostic.visits++ % diagnostic.history.size()] = address;
-    }
-    if (cpu.preempt && !cpu.quantum_remaining) {
-        cpu.quantum_remaining = 1024;
-        cpu.preempt(cpu);
-    }
-}
+__declspec(noinline) void checkpoint(Cpu& cpu, std::uint32_t address);
+[[noreturn]] __declspec(noinline) void unexpected_return(std::uint32_t address);
+[[noreturn]] __declspec(noinline) void unbound_kernel(std::uint32_t ordinal,std::uint32_t address);
 void invoke_native(Cpu& cpu, Memory& memory, std::uint32_t address);
 void skip_title_intro(Cpu&,Memory&);
 void title_timing(Cpu&,Memory&);
@@ -175,9 +161,7 @@ void write_port(Cpu&,std::uint16_t,unsigned,std::uint32_t);
 
 class GuestTrap : public std::runtime_error {
 public:
-    GuestTrap(unsigned vector, std::uint32_t address, std::uint32_t resume)
-        : std::runtime_error(std::format("Guest exception {} at 0x{:08X}", vector, address)),
-          vector(vector), address(address), resume(resume) {}
+    GuestTrap(unsigned vector, std::uint32_t address, std::uint32_t resume);
     const unsigned vector;
     const std::uint32_t address, resume;
 };
@@ -188,7 +172,7 @@ inline std::uint64_t read_timestamp(const Cpu& cpu) {
 template<std::uint32_t Ordinal> void call_kernel(Cpu& cpu, Memory& memory) {
     static_assert(Ordinal > 0 && Ordinal < 512);
     if (!cpu.kernel || !cpu.kernel->entries[Ordinal])
-        throw std::runtime_error(std::format("Unbound Xbox kernel ordinal {} at 0x{:08X}", Ordinal, cpu.eip));
+        unbound_kernel(Ordinal,cpu.eip);
     HostFloatingScope host(cpu.floating);
     cpu.kernel->entries[Ordinal](cpu.kernel->context, cpu, memory);
 }
@@ -198,48 +182,32 @@ public:
     class Primary {
         friend class Memory;
         Memory& owner_;
-        const std::uint32_t base_,alias_mask_,alias_begin_;
+        const std::uint32_t base_;
         const std::span<std::byte> bytes_;
         const std::uint32_t word_limit_;
-        explicit Primary(Memory& owner):owner_(owner),base_(owner.base_),alias_mask_(owner.primary_alias_mask_),
-            alias_begin_(owner.primary_alias_begin_),bytes_(owner.bytes_),word_limit_(bytes_.size()>=4?static_cast<std::uint32_t>(bytes_.size()-3):0) {}
-        __forceinline void* pointer(std::uint32_t address,std::size_t size) const {
-            const auto folded=address&alias_mask_;
-            const auto offset=std::uint64_t(folded>=alias_begin_?folded:address)-base_;
-            if(offset<=bytes_.size() && size<=bytes_.size()-offset) return bytes_.data()+offset;
+        explicit Primary(Memory& owner):owner_(owner),base_(owner.base_),bytes_(owner.bytes_),
+            word_limit_(bytes_.size()>=4?static_cast<std::uint32_t>(bytes_.size()-3):0) {}
+        // Inline one direct RAM check per guest access. Memory already handles
+        // aliases, devices and other mappings in the shared slow path.
+        __forceinline std::byte* pointer(std::uint32_t address,std::size_t size) const {
+            const auto offset=address-base_;
+            if(size==4) return offset<word_limit_?bytes_.data()+offset:nullptr;
+            // Primary storage cannot wrap. An underflow offset is at least
+            // its length, so only positive widths can use this 32-bit offset.
+            if(size && size<=UINT32_MAX && std::uint64_t(offset)+size<=bytes_.size()) return bytes_.data()+offset;
             return nullptr;
-        }
-        template<class T> __forceinline bool element(std::uint32_t address,std::byte*& output) const {
-            if constexpr(sizeof(T)==4) {
-                const auto offset=address-base_;
-                if(offset<word_limit_) {output=bytes_.data()+offset;return true;}
-            }
-            const auto folded=address&alias_mask_,physical=folded>=alias_begin_?folded:address;
-            if constexpr(sizeof(T)==4) {
-                // Memory rejects spans that wrap 32 bits. Underflow offsets
-                // therefore exceed this limit even with 32-bit subtraction.
-                const auto offset=physical-base_;
-                if(offset>=word_limit_) return false;
-                output=bytes_.data()+offset;
-            } else {
-                const auto offset=std::uint64_t(physical)-base_;
-                if(offset>bytes_.size() || sizeof(T)>bytes_.size()-offset) return false;
-                output=bytes_.data()+offset;
-            }
-            return true;
         }
         template<class T> static __declspec(noinline) T load_other(Memory& owner,std::uint32_t address) {return owner.load<T>(address);}
         template<class T> static __declspec(noinline) void store_other(Memory& owner,std::uint32_t address,T value) {owner.store<T>(address,value);}
         static __declspec(noinline) void* access_other(Memory& owner,std::uint32_t address,std::size_t size) {return owner.access(address,size);}
     public:
         __forceinline void* access(std::uint32_t address,std::size_t size) const {
-            if(auto* p=pointer(address,size)) return p;
+            if(auto* p=pointer(address,size)) [[likely]] return p;
             return access_other(owner_,address,size);
         }
         template<class T> __forceinline T load(std::uint32_t address) const {
             static_assert(std::is_unsigned_v<T>);
-            std::byte* p;
-            if(element<T>(address,p)) {
+            if(auto* p=pointer(address,sizeof(T))) [[likely]] {
                 T value;std::memcpy(&value,p,sizeof(T));
                 if constexpr(std::endian::native==std::endian::big) value=std::byteswap(value);
                 return value;
@@ -248,15 +216,13 @@ public:
         }
         template<class T> __forceinline void store(std::uint32_t address,T value) const {
             static_assert(std::is_unsigned_v<T>);
-            std::byte* p;
-            if(element<T>(address,p)) {
+            if(auto* p=pointer(address,sizeof(T))) [[likely]] {
                 if constexpr(std::endian::native==std::endian::big) value=std::byteswap(value);
                 std::memcpy(p,&value,sizeof(T));
             } else store_other(owner_,address,value);
         }
     };
-    // Primary storage cannot be rebound. Mappings are appended, never removed,
-    // so an already-verified primary alias remains valid for a native function.
+    // Primary storage cannot be rebound during a native function.
     __forceinline Primary primary() {return Primary(*this);}
     Memory(std::uint32_t base, std::span<std::byte> bytes) : base_(base), bytes_(bytes) {
         if (bytes.size() > 0x100000000ULL - base)
@@ -439,9 +405,7 @@ private:
         if(auto* result=try_mapped(address,size)) return result;
         invalid_access(address,size);
     }
-    [[noreturn]] __declspec(noinline) static void invalid_access(std::uint32_t address,std::size_t size) {
-        throw std::runtime_error(std::format("Guest memory access at 0x{:08X}, {} bytes, outside the mapped regions",address,size));
-    }
+    [[noreturn]] __declspec(noinline) static void invalid_access(std::uint32_t address,std::size_t size);
     const std::uint32_t base_;
     const std::span<std::byte> bytes_;
     std::uint32_t primary_alias_mask_=UINT32_MAX,primary_alias_begin_=0;
