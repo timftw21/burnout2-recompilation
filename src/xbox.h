@@ -28,6 +28,7 @@ struct XboxHost {
     Performance* performance=nullptr;
     float aspect=4.f/3;
     bool widescreen() const {return aspect>4.f/3;}
+    float widescreen_aspect() const {return widescreen()?aspect:16.f/9;}
     bool motion_blur=true;
     bool skip_intro=false,fast_load=false,clean_hud=false;
     bool audio_output=true;

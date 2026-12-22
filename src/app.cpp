@@ -96,11 +96,14 @@ struct ControlScript {
 struct GameLanguage {const char* name;int code;};
 constexpr std::array game_languages{GameLanguage{"English",1},GameLanguage{"French",4},GameLanguage{"German",3},GameLanguage{"Spanish",5},GameLanguage{"Italian",6}};
 constexpr const char* display_filters[]={"Off","CRT TV"};
-// The table index is the saved aspect_ratio. Keep existing entries in order.
-struct DisplayAspect {const char* name;float ratio;};
+// Entries follow menu order. The saved aspect_ratio IDs stay stable.
+struct DisplayAspect {const char* name;float ratio;int id;};
 constexpr DisplayAspect display_aspects[]={
-    {"Standard (4:3)",4.f/3},{"Widescreen (16:9)",16.f/9},
-    {"Ultrawide (21:9)",21.f/9},{"Super ultrawide (32:9)",32.f/9}
+    {"Standard (4:3)",4.f/3,0},
+    {"Widescreen (16:9)",16.f/9,1},
+    {"Widescreen (16:10)",16.f/10,4},
+    {"Ultrawide (21:9)",21.f/9,2},
+    {"Super ultrawide (32:9)",32.f/9,3}
 };
 struct Preferences {
     std::array<char,4096> xbe{},disc{},music_folder{};
@@ -211,7 +214,8 @@ struct Preferences {
         write_text(path,file.view(),true);
     }
     void select_refresh_rate(int rate) {refresh_rate=rate;}
-    float aspect() const {return display_aspects[aspect_ratio].ratio;}
+    const DisplayAspect& display_aspect() const {return *std::ranges::find(display_aspects,aspect_ratio,&DisplayAspect::id);}
+    float aspect() const {return display_aspect().ratio;}
     HdrSettings hdr_options() const {return {hdr,unsigned(hdr_paper_white),unsigned(hdr_peak)};}
     float output_gain(bool focused) const {return muted || (mute_on_focus_loss && !focused)?0:volume/100.0f;}
 
@@ -1456,8 +1460,14 @@ struct App {
                     case 3: {
                         ImGui::SeparatorText("DISPLAY");
                         setting_label("Aspect ratio");
-                        changed|=ImGui::Combo("##Aspect ratio",&settings.aspect_ratio,[](void*,int i){return display_aspects[i].name;},
-                            nullptr,int(std::size(display_aspects)));
+                        if(ImGui::BeginCombo("##Aspect ratio",settings.display_aspect().name)) {
+                            for(const auto& choice:display_aspects) {
+                                const bool active=choice.id==settings.aspect_ratio;
+                                if(ImGui::Selectable(choice.name,active)) {settings.aspect_ratio=choice.id;changed=true;}
+                                if(active) ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::EndCombo();
+                        }
                         setting_help("Wider views reveal more of the scene horizontally. HUD proportions and edge placement are preserved. Applies immediately.");
                         setting_label("Camera FOV");
                         int fov_percent=int(active_camera_fov());
@@ -2063,7 +2073,9 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
         throw std::runtime_error("Legacy settings did not preserve widescreen and original motion blur");
     {std::ofstream file(preferences);file<<"aspect_ratio=2\nwidescreen=0\n";}
     if(Preferences(true,preferences).aspect_ratio!=2) throw std::runtime_error("Legacy widescreen replaced an explicit aspect ratio");
-    {std::ofstream file(preferences);file<<"key_accelerate="<<SDL_SCANCODE_ESCAPE<<"\nkey_brake=999999\nrefresh_rate=1\nresolution_scale=99\nantialiasing=7\nanisotropy=3\ndraw_distance=3\nambient_occlusion=4\nambient_occlusion_strength=101\naspect_ratio=4\nhdr_paper_white=79\nhdr_peak=10001\n";}
+    saved.aspect_ratio=4;saved.save(preferences);
+    if(Preferences(true,preferences).aspect()!=16.f/10) throw std::runtime_error("16:10 aspect ratio did not survive a settings reload");
+    {std::ofstream file(preferences);file<<"key_accelerate="<<SDL_SCANCODE_ESCAPE<<"\nkey_brake=999999\nrefresh_rate=1\nresolution_scale=99\nantialiasing=7\nanisotropy=3\ndraw_distance=3\nambient_occlusion=4\nambient_occlusion_strength=101\naspect_ratio=99\nhdr_paper_white=79\nhdr_peak=10001\n";}
     Preferences invalid(true,preferences);std::filesystem::remove(preferences);
     if(invalid.bindings!=default_keyboard_bindings() || invalid.refresh_rate!=60 || invalid.resolution_scale!=1 || invalid.antialiasing || invalid.anisotropy || invalid.draw_distance!=1 || invalid.ambient_occlusion || invalid.ambient_occlusion_strength!=35 || invalid.aspect_ratio || !invalid.motion_blur) throw std::runtime_error("Invalid settings replaced valid defaults");
     if(invalid.hdr || invalid.hdr_paper_white!=200 || invalid.hdr_peak) throw std::runtime_error("Invalid HDR settings replaced valid defaults");
@@ -2351,8 +2363,9 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
         if(std::abs(measured[test]-rate)>rate*0.08) throw std::runtime_error(std::format("Frame pacing differs from {} Hz: {:.2f}",rate,measured[test]));
     }
     app.show_settings=false;
-    constexpr const char* aspect_suffixes[]={"","-widescreen","-ultrawide","-super-ultrawide"};
-    for(int ratio:{1,2,3}) for(bool wide_window:{false,true}) {
+    constexpr const char* aspect_suffixes[]={"","-widescreen","-ultrawide","-super-ultrawide","-16x10"};
+    static_assert(std::size(aspect_suffixes)==std::size(display_aspects));
+    for(int ratio=1;ratio<int(std::size(display_aspects));++ratio) for(bool wide_window:{false,true}) {
         app.settings.aspect_ratio=ratio;app.configure_graphics();
         if(wide_window) resize(1280,540);else resize(960,720);
         app.poll();app.renderer->begin(0xFF4080C0);app.renderer->end();
@@ -2362,7 +2375,8 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
             const auto pixel=(std::size_t(y)*image.width+x)*4;
             return image.rgba[pixel]==std::byte{} && image.rgba[pixel+1]==std::byte{} && image.rgba[pixel+2]==std::byte{};
         };
-        const bool side_bars=wide_window && ratio==1,top_bars=!wide_window || ratio==3;
+        const auto aspect=app.settings.aspect();
+        const bool side_bars=image.width-80>image.height*aspect,top_bars=(image.height-80)*aspect>image.width;
         if(black(image.width/2,image.height/2) || black(40,image.height/2)!=side_bars ||
            black(image.width-40,image.height/2)!=side_bars || black(image.width/2,40)!=top_bars ||
            black(image.width/2,image.height-40)!=top_bars)

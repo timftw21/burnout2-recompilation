@@ -1131,7 +1131,7 @@ unsigned check_presentation(Memory& memory) {
     // Adjust the real camera/frustum, then restore its simulation lens. Each
     // draw starts from authored data, including when the slider changes live.
     memory.store<std::uint32_t>(wrapper+0x4A0,0);memory.store<std::uint32_t>(wrapper+0x4A4,0);
-    for(const auto site:{0xADCA0U,0xA6130U,0xB58C0U}) for(float aspect:{4.f/3,16.f/9,21.f/9,32.f/9,8.f/9,7.f/6}) {
+    for(const auto site:{0xADCA0U,0xA6130U,0xB58C0U}) for(float aspect:{4.f/3,16.f/10,16.f/9,21.f/9,32.f/9,8.f/10,8.f/9,7.f/6}) {
         presentation->reset();timing.step=1;timing.remainder=0;
         lens(0.5f,0.1f);
         memory.store<std::uint32_t>(camera+0x68,std::bit_cast<std::uint32_t>(0.5f*aspect));
@@ -1668,7 +1668,7 @@ unsigned check_presentation(Memory& memory) {
         memory.store<std::uint32_t>(0x4D4884,std::bit_cast<std::uint32_t>(600.f));
         struct Column {std::uint32_t left;float right,scale;};
         for(const auto column:std::array<Column,4>{{{0x4D2158,600,1},{0x4D207C,600,0.85f},{0x4D1F68,415,1},{0x4D1FE4,806,1}}})
-        for(unsigned widget:{8U,10U,24U}) for(float scale:{1.f,0.75f,4.f/7}) {
+        for(unsigned widget:{8U,10U,24U}) for(float scale:{1.f,5.f/6,10.f/9,0.75f,4.f/7}) {
             HudLayout layout;layout.list=0x7000;layout.scale=scale;cpu.hud_layout=&layout;
             const auto object=memory.load<std::uint32_t>(0x3D8580+widget*4),index=memory.load<std::uint32_t>(object+8);
             const auto x=std::bit_cast<float>(memory.load<std::uint32_t>(column.left));
@@ -1965,7 +1965,7 @@ unsigned check_cpu_image(const std::filesystem::path& path) {
         require(second_player && second_player->type==ScriptEventType::starting_boost && second_player->player==2,
             "Gameplay events need achievements enabled or lose split-screen player identity");++cases;
     }
-    for(float ratio:{16.f/9,21.f/9,32.f/9}) for(unsigned split:{0U,2U}) {
+    for(float ratio:{16.f/10,16.f/9,21.f/9,32.f/9}) for(unsigned split:{0U,2U}) {
         Cpu cpu;cpu.widescreen_aspect=ratio;cpu.registers[ecx]=0x3D8570;cpu.registers[esp]=stack;
         memory.store<std::uint32_t>(stack,0xABCDEF00);memory.store<std::uint32_t>(stack+4,1);
         memory.store<std::uint32_t>(0x3D8570+0x6AC7C,split);invoke_native(cpu,memory,0xB8700);

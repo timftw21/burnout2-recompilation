@@ -1056,10 +1056,10 @@ V-sync defaults off for new installations. At the monitor's refresh rate it
 follows the display queue; lower selected rates retain their cap. Existing saved
 preferences retain their selected value.
 Widescreen reports the original video-settings bit to the compiled game and
-fits its anamorphic framebuffer to 16:9 at presentation. HUD widgets retain their
+fits its anamorphic framebuffer to the selected aspect ratio. HUD widgets retain their
 4:3 proportions and original edge/centre anchors. The correction includes text,
 gauges and their animated parts, and accounts for existing native split-screen
-scaling. Native camera calculations remain unchanged. The logical framebuffer
+scaling. The camera keeps its vertical field of view. The logical framebuffer
 stays 640x480; internal scaling is unchanged. The option saves
 automatically and applies during play. It defaults off.
 Resolution scales colour/depth/feedback targets and raster/scissor rectangles;
@@ -1148,7 +1148,9 @@ Progress is shared across game profiles in this installation and saves separatel
 in data/local/achievements.cfg
 beside settings.cfg. Back up this file with your saves. Saves run in the background;
 closing the app finishes pending writes. Existing medals do not unlock retroactively.
-Graphics / Display offers 4:3, 16:9, 21:9 and 32:9 aspect ratios.
+Graphics / Display offers 4:3, 16:9, 16:10, 21:9 and 32:9 aspect ratios.
+Select Widescreen (16:10) for displays such as 1280x800 or 1920x1200.
+It saves as aspect_ratio=4. Existing settings keep their original values.
 Select Super ultrawide (32:9) for a 5120x1440 display. Fullscreen uses the
 desktop resolution and preserves the selected aspect ratio.
 Camera FOV adjusts driving and replay views from 50% to 150% of the

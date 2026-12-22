@@ -601,7 +601,7 @@ struct Xbox::State {
         auto& cpu=thread->cpu;
         cpu.kernel=&services; cpu.clock=&clock; cpu.diagnostic=live && graphics_initialized?nullptr:&diagnostic;
         cpu.skip_intro=host.skip_intro;cpu.fast_load=host.fast_load;cpu.clean_hud=host.clean_hud;cpu.draw_distance=float(host.draw_distance);
-        cpu.widescreen_aspect=std::max(16.f/9,host.aspect);cpu.motion_blur=host.motion_blur;
+        cpu.widescreen_aspect=host.widescreen_aspect();cpu.motion_blur=host.motion_blur;
         cpu.camera_fov=host.camera_fov;
         cpu.game_timing=host.renderer?&game_timing:nullptr;
         cpu.presentation=host.renderer?&presentation:nullptr;
@@ -2388,10 +2388,11 @@ struct Xbox::State {
             hud_layout.root_x=std::bit_cast<float>(memory.load<std::uint32_t>(root+0x20));
             hud_layout.root_scale=std::bit_cast<float>(memory.load<std::uint32_t>(root+0x28));
             const auto native_scale=hud_layout.root_scale*640/memory.load<std::uint32_t>(0x443EC4);
-            // Native wide split-screen already uses an approximately 854-wide
-            // canvas. Compensate only the horizontal stretch still remaining.
+            // The native wide split-screen canvas is already sized for 16:9.
+            // On narrower displays its widgets need to expand around their anchors.
             if(!(native_scale>0) || !std::isfinite(native_scale)) throw NativeBoundary(address,"invalid HUD canvas scale");
-            hud_layout.scale=host.widescreen()?std::min(1.0f,(4.f/3)/host.aspect/native_scale):1;
+            const auto max_scale=std::max(1.f,(16.f/9)/host.aspect);
+            hud_layout.scale=host.widescreen()?std::min(max_scale,(4.f/3)/host.aspect/native_scale):1;
             break;
         }
         case 0x81158:case 0x81369:case 0x817F7:
@@ -3811,7 +3812,7 @@ void Xbox::settings(const GameSettings& settings) {
     for(auto& thread:s.threads) {
         auto& cpu=thread->cpu;
         cpu.skip_intro=host.skip_intro;cpu.fast_load=host.fast_load;cpu.clean_hud=host.clean_hud;
-        cpu.widescreen_aspect=std::max(16.f/9,host.aspect);cpu.motion_blur=host.motion_blur;cpu.draw_distance=float(host.draw_distance);
+        cpu.widescreen_aspect=host.widescreen_aspect();cpu.motion_blur=host.motion_blur;cpu.draw_distance=float(host.draw_distance);
         cpu.camera_fov=host.camera_fov;
         cpu.world_view=s.world_storage.empty()?nullptr:&s.world_view;
     }
@@ -4849,7 +4850,7 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
         }
         if(!reload) {
             const auto count=state.threads.size();
-            for(unsigned mode:{0U,2U}) for(float ratio:{16.f/9,21.f/9,32.f/9,4.f/3}) {
+            for(unsigned mode:{0U,2U}) for(float ratio:{16.f/10,16.f/9,21.f/9,32.f/9,4.f/3}) {
                 memory.store<std::uint32_t>(view+0x6AC7C,mode);
                 const bool enabled=ratio>4.f/3,ultrawide=ratio>16.f/9;
                 const auto fov=ultrawide?150U:enabled?50U:100U,distance=ultrawide?4U:enabled?2U:1U;
