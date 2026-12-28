@@ -238,9 +238,10 @@ struct Preferences {
     float output_gain(bool focused) const {return muted || (mute_on_focus_loss && !focused)?0:volume/100.0f;}
 
 };
-void setting_help(const char* text) {
+void setting_help(const char* text,const char* path=nullptr) {
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip|ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip()) {
         ImGui::PushTextWrapPos(ImGui::GetFontSize()*28);
+        if(path && *path) {ImGui::TextUnformatted(path);ImGui::Separator();}
         ImGui::TextUnformatted(text);ImGui::PopTextWrapPos();ImGui::EndTooltip();
     }
 }
@@ -295,8 +296,9 @@ ImFont* settings_theme(ImFont*& italic) {
     if(!italic) italic=io.FontDefault;
 #endif
     ImGui::StyleColorsDark();auto& style=ImGui::GetStyle();
-    style.FontSizeBase=18;style.WindowPadding={24,20};style.FramePadding={12,8};style.ItemSpacing={12,12};
-    style.ItemInnerSpacing={10,6};style.CellPadding={10,7};style.IndentSpacing=20;
+    style.FontSizeBase=18;style.WindowPadding={24,20};style.FramePadding={12,7};style.ItemSpacing={12,12};
+    style.ItemInnerSpacing={10,6};style.CellPadding={8,5};style.IndentSpacing=20;
+    style.SeparatorTextPadding={0,3};style.SeparatorTextBorderSize=1;
     style.WindowRounding=14;style.ChildRounding=10;style.FrameRounding=6;style.PopupRounding=8;
     style.GrabRounding=4;style.ScrollbarRounding=6;style.ScrollbarSize=10;style.GrabMinSize=12;
     style.WindowBorderSize=1;style.ChildBorderSize=1;style.FrameBorderSize=1;
@@ -318,6 +320,8 @@ ImFont* settings_theme(ImFont*& italic) {
     c[ImGuiCol_Separator]={.19f,.23f,.28f,1};c[ImGuiCol_SeparatorHovered]=c[ImGuiCol_SeparatorActive]={1,.49f,.19f,1};
     c[ImGuiCol_ScrollbarBg]={0,0,0,0};c[ImGuiCol_ScrollbarGrab]={.25f,.29f,.35f,1};
     c[ImGuiCol_ScrollbarGrabHovered]={.34f,.39f,.45f,1};c[ImGuiCol_ScrollbarGrabActive]={.45f,.50f,.56f,1};
+    c[ImGuiCol_TableHeaderBg]={.125f,.15f,.19f,1};
+    c[ImGuiCol_TableBorderStrong]=c[ImGuiCol_TableBorderLight]=c[ImGuiCol_Border];
     c[ImGuiCol_TableRowBg]={0,0,0,0};c[ImGuiCol_TableRowBgAlt]={1,1,1,.025f};
     c[ImGuiCol_TextSelectedBg]={1,.49f,.19f,.28f};c[ImGuiCol_PlotHistogram]={1,.49f,.19f,1};
     return heading;
@@ -414,7 +418,59 @@ void settings_icon(ImDrawList& draw,int kind,ImVec2 p,ImU32 color,float scale) {
     }
 }
 void setting_label(const char* text) {
-    ImGui::TextUnformatted(text);ImGui::SetNextItemWidth(-FLT_MIN);
+    // Align value fields across a page. Stack the label if either side
+    // would be cramped with the current typeface or window width.
+    const auto width=ImGui::GetContentRegionAvail().x;
+    const auto column=std::min(width*.40f,ImGui::GetFontSize()*13);
+    if(column>=ImGui::CalcTextSize(text).x+ImGui::GetStyle().ItemSpacing.x && width-column>=ImGui::GetFontSize()*11) {
+        const auto x=ImGui::GetCursorPosX()+column;
+        ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(text);ImGui::SameLine(x);
+    } else ImGui::TextUnformatted(text);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+}
+bool setting_slider(const char* id,int& value,int minimum,int maximum,const char* unit,ImGuiSliderFlags flags=0) {
+    // Keep the readout clear of the thumb and the track length stable as digits change.
+    const auto reserve=ImGui::CalcTextSize(std::format("{}{}",maximum,unit).c_str()).x;
+    const auto spacing=ImGui::GetStyle().ItemSpacing.x;
+    const auto width=ImGui::CalcItemWidth();
+    ImGui::BeginGroup();
+    ImGui::SetNextItemWidth(std::max(1.f,width-reserve-spacing));
+    const bool changed=ImGui::SliderInt(id,&value,minimum,maximum,"",flags|ImGuiSliderFlags_AlwaysClamp);
+    const auto readout=std::format("{}{}",value,unit);
+    ImGui::SameLine(0,spacing+reserve-ImGui::CalcTextSize(readout.c_str()).x);
+    ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(readout.c_str());
+    ImGui::EndGroup();
+    return changed;
+}
+void same_line_if_fits(const char* label) {
+    const auto& style=ImGui::GetStyle();
+    const auto right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+    if(ImGui::GetItemRectMax().x+ImGui::CalcTextSize(label).x+style.FramePadding.x*2+style.ItemSpacing.x<=right)
+        ImGui::SameLine();
+}
+bool setting_toggle(const char* label,bool& value) {
+    // One focusable hit target for both the label and the switch.
+    const auto font=ImGui::GetFontSize(),radius=font*.56f;
+    const auto track_width=font+radius*2;
+    const auto width=ImGui::GetContentRegionAvail().x;
+    const auto wrap=std::max(1.f,width-track_width-ImGui::GetStyle().ItemSpacing.x);
+    const auto text_height=label?ImGui::CalcTextSize(label,nullptr,false,wrap).y:0;
+    const auto height=std::max(text_height,ImGui::GetFrameHeight());
+    if(!label && width>track_width) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+(width-track_width)*.5f);
+    const auto pressed=ImGui::InvisibleButton(label?label:"##Enabled",{label?-FLT_MIN:track_width,height},ImGuiButtonFlags_EnableNav);
+    if(pressed) value=!value;
+    if(!ImGui::IsItemVisible()) return pressed;
+    const auto p=ImGui::GetItemRectMin(),end=ImGui::GetItemRectMax();
+    const auto center=(p.y+end.y)*.5f;
+    const bool hover=ImGui::IsItemHovered() || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused());
+    auto& draw=*ImGui::GetWindowDrawList();
+    if(label) draw.AddText(nullptr,0,{p.x,center-text_height*.5f},ImGui::GetColorU32(ImGuiCol_Text),label,nullptr,wrap);
+    const auto right=end.x-radius,left=right-font;
+    const auto track=value?(hover?ImGuiCol_SliderGrabActive:ImGuiCol_CheckMark):
+        (hover?ImGuiCol_ScrollbarGrabActive:ImGuiCol_ScrollbarGrabHovered);
+    draw.AddRectFilled({left-radius,center-radius},{end.x,center+radius},ImGui::GetColorU32(track),radius);
+    draw.AddCircleFilled({value?right:left,center},radius*.7f,ImGui::GetColorU32(value?ImGuiCol_WindowBg:ImGuiCol_Text));
+    return pressed;
 }
 struct FrameRate {
     std::uint64_t started=0,frames=0;
@@ -695,24 +751,32 @@ struct App {
         else ImGui::TextDisabled("%s",format);
         ImGui::PopTextWrapPos();ImGui::PopFont();
     }
+    void section(const char* title) const {
+        ImGui::PushFont(heading_font,19);
+        ImGui::PushStyleColor(ImGuiCol_Text,ImVec4{1,.60f,.34f,1});
+        ImGui::SeparatorText(title);
+        ImGui::PopStyleColor();ImGui::PopFont();
+    }
     void achievements_interface() {
-        ImGui::Text("%u of %u unlocked",achievements.count(),unsigned(achievement_definitions.size()));
-        const auto available=ImGui::GetContentRegionAvail().x;
+        const auto total=unsigned(achievement_definitions.size());
+        ImGui::Text("%u of %u unlocked",achievements.count(),total);
+        ImGui::SameLine();
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY()+(ImGui::GetFontSize()-6*ui_scale)*.5f);
+        ImGui::ProgressBar(float(achievements.count())/total,{-FLT_MIN,6*ui_scale},"");
         const bool enabled=achievements.enabled();
         const auto* toggle=enabled?"Disable achievements":"Enable achievements";
         if(ImGui::Button(toggle)) achievements.enabled(!enabled);
-        setting_help(enabled?"Stops new unlocks and notifications. Existing progress is kept.":"Allows achievements to unlock again when you meet their criteria.");
-        const auto toggle_width=ImGui::GetItemRectSize().x;
-        if(toggle_width+ImGui::GetStyle().ItemSpacing.x+ImGui::CalcTextSize("Reset achievements").x+2*ImGui::GetStyle().FramePadding.x<=available) ImGui::SameLine();
+        setting_help(enabled?"Stop new unlocks and notifications. Existing progress is kept.":"Earn achievements again when you meet their requirements.");
+        same_line_if_fits("Reset achievements...");
         ImGui::BeginDisabled(!achievements.count());
-        if(ImGui::Button("Reset achievements")) {achievement_reset_open=true;ImGui::OpenPopup("Reset achievements?");}
+        if(ImGui::Button("Reset achievements...")) {achievement_reset_open=true;ImGui::OpenPopup("Reset achievements?");}
         setting_help("Clears achievement progress so you can earn them again.");
         ImGui::EndDisabled();
         const auto* viewport=ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(viewport->GetCenter(),ImGuiCond_Appearing,{.5f,.5f});
         ImGui::SetNextWindowSize({std::min(440*ui_scale,viewport->WorkSize.x-32*ui_scale),0});
         if(ImGui::BeginPopupModal("Reset achievements?",&achievement_reset_open,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::TextWrapped("This will clear all achievement progress so you can earn them again. This cannot be undone. Are you sure?");
+            ImGui::TextWrapped("This clears achievement progress across all profiles. You can earn the achievements again, but you cannot undo the reset.");
             ImGui::Spacing();
             if(ImGui::IsWindowAppearing()) {ImGui::SetKeyboardFocusHere();ImGui::SetNavCursorVisible(true);}
             if(ImGui::Button("Cancel")) {achievement_reset_open=false;ImGui::CloseCurrentPopup();}
@@ -729,12 +793,21 @@ struct App {
         ImGui::Spacing();
         for(unsigned i=0;i<achievement_definitions.size();++i) {
             const auto& entry=achievement_definitions[i];const bool unlocked=achievements.unlocked(AchievementId(i));
+            ImGui::Separator();
             ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*(unlocked?1.0f:.5f));
-            ImGui::SeparatorText(unlocked?"UNLOCKED":"LOCKED");
-            ImGui::Image(logo.Get(),{56*ui_scale,56*ui_scale});ImGui::SameLine();ImGui::BeginGroup();
-            ImGui::PushFont(heading_font,22);ImGui::TextWrapped("%s",entry.title);ImGui::PopFont();
-            ImGui::TextWrapped("%s",entry.description);ImGui::EndGroup();ImGui::Spacing();
+            ImGui::Image(logo.Get(),{48*ui_scale,48*ui_scale});
             ImGui::PopStyleVar();
+            ImGui::SameLine();ImGui::BeginGroup();
+            const auto* state=unlocked?"Unlocked":"Locked";
+            const auto state_width=ImGui::CalcTextSize(state).x;
+            const auto right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{ImGui::GetStyle().ItemSpacing.x,4*ui_scale});
+            ImGui::PushFont(heading_font,21);ImGui::TextWrapped("%s",entry.title);ImGui::PopFont();
+            const auto gap=right-ImGui::GetItemRectMax().x-state_width;
+            if(gap>=ImGui::GetStyle().ItemSpacing.x) ImGui::SameLine(0,gap);
+            ImGui::TextColored(ImGui::GetStyleColorVec4(unlocked?ImGuiCol_SliderGrabActive:ImGuiCol_TextDisabled),"%s",state);
+            ImGui::PushTextWrapPos();ImGui::TextDisabled("%s",entry.description);ImGui::PopTextWrapPos();
+            ImGui::PopStyleVar();ImGui::EndGroup();
         }
         if(!achievements_error.empty()) {
             ImGui::Spacing();ImGui::TextWrapped("Achievement progress: %s",achievements_error.c_str());
@@ -1063,7 +1136,7 @@ struct App {
             try {
                 const auto note=game_files_setup.get();
                 copy_text(settings.xbe.data(),settings.xbe.size(),"data/local/default.xbe");settings_dirty=true;configured_stale=true;refresh_mods();
-                game_files_status=(launch_after_setup?"Your game files are ready.":"Your game files are ready. Select Start game to play.")+note;
+                game_files_status=(launch_after_setup?"Game files are ready.":"Disc verified. Saved default.xbe to data/local.")+note;
                 if(launch_after_setup) launch=true;
             } catch(const std::exception& error) {game_files_status="The selected disc image cannot be used. "+std::string(error.what());}
             launch_after_setup=false;
@@ -1138,44 +1211,45 @@ struct App {
             const auto pack=texture_pack_install.get();refresh_mods();
             bool enabled=std::ranges::find(settings.enabled_mods,pack.id)!=settings.enabled_mods.end();
             if(!enabled && settings.enabled_mods.size()<128) {settings.enabled_mods.push_back(pack.id);enabled=true;settings_dirty=true;}
-            mods_error=false;mods_status=enabled?"Installed and enabled "+pack.name+(playing?". Restart the game to use it.":". Start the game to use it."):
+            mods_error=false;mods_status=enabled?"Installed and enabled "+pack.name+".":
                 "Installed "+pack.name+". Disable another mod before enabling this pack.";
             save_settings();
         } catch(const std::exception& error) {mods_status=error.what();mods_error=true;}
     }
+    const char* mod_change_hint() const {
+        return playing?"Restart the game to apply changes.":"Changes take effect when you start the game.";
+    }
     bool mods_interface() {
         bool changed=false;
-        ImGui::SeparatorText("TEXTURE PACKS");
+        section("Texture packs");
+        ImGui::TextWrapped("Extract the ZIP file, then select the folder containing mod.cfg.");
         ImGui::BeginDisabled(texture_pack_selection || texture_pack_install.valid());
         if(ImGui::Button("Install texture pack...")) browse_texture_pack();
-        setting_help("Select the extracted pack folder containing mod.cfg. Installs and enables the pack; selecting an updated copy replaces the installed version.");
+        setting_help("Install and enable a texture pack. Selecting an updated copy replaces the installed version.");
         ImGui::EndDisabled();
-        ImGui::TextWrapped("Downloaded a ZIP? Extract it first, then choose the folder containing mod.cfg.");
         if(!mods_status.empty()) {
             if(mods_error) ImGui::PushStyleColor(ImGuiCol_Text,ImVec4{1,.55f,.42f,1});
             ImGui::TextWrapped("%s",mods_status.c_str());
             if(mods_error) ImGui::PopStyleColor();
         }
-        ImGui::Spacing();ImGui::SeparatorText("INSTALLED PACKS & MODS");
-        ImGui::TextWrapped(playing?"Restart the game to apply changes.":"Enable the mods you want to use.");
+        ImGui::Spacing();section("Installed packs and mods");
+        if(playing) disabled_text(mod_change_hint());
         ImGui::BeginDisabled(texture_pack_install.valid());
         const bool reorder=settings.enabled_mods.size()>1;
         std::string action;int direction=0;
         if(available_mods.empty() && settings.enabled_mods.empty()) {
-            disabled_text("No packs or mods installed. Use Install texture pack to add your first pack.");
+            disabled_text("No packs or mods installed yet.");
         } else if(ImGui::BeginTable("Mods list",reorder?3:2,ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_PadOuterX)) {
             ImGui::TableSetupColumn("Enabled",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("Enabled").x);
-            ImGui::TableSetupColumn("Pack / Mod",ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Name",ImGuiTableColumnFlags_WidthStretch);
             if(reorder) ImGui::TableSetupColumn("Order",ImGuiTableColumnFlags_WidthFixed,ImGui::GetFrameHeight()*2+ImGui::GetStyle().ItemSpacing.x);
             ImGui::TableHeadersRow();
             const auto row=[&](const std::string& id,const Mod* mod,std::size_t order) {
                 bool enabled=order<settings.enabled_mods.size();
                 ImGui::PushID(id.c_str());ImGui::TableNextRow();ImGui::TableNextColumn();
-                const auto inset=(ImGui::GetContentRegionAvail().x-ImGui::GetFrameHeight())*.5f;
-                if(inset>0) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+inset);
                 ImGui::BeginDisabled(!enabled && (!mod || !mod->error.empty() || settings.enabled_mods.size()==128));
-                if(ImGui::Checkbox("##Enabled",&enabled)) action=id;
-                setting_help("Applies when you start or restart the game.");ImGui::EndDisabled();
+                if(setting_toggle(nullptr,enabled)) action=id;
+                setting_help(mod_change_hint());ImGui::EndDisabled();
                 ImGui::TableNextColumn();
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2{ImGui::GetStyle().ItemSpacing.x,4*ui_scale});
                 const bool details=ImGui::TreeNodeEx("##Details",ImGuiTreeNodeFlags_FramePadding|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_NoTreePushOnOpen,
@@ -1235,7 +1309,7 @@ struct App {
             else settings.enabled_mods.push_back(action);
             changed=true;mod_conflicts.clear();mods_status.clear();mods_error=false;
         }
-        if(reorder) ImGui::TextWrapped("Lower enabled mods take priority for overlapping files, textures and scripted settings.");
+        if(reorder) disabled_text("If two mods change the same file, texture or setting, the lower mod takes priority.");
         ImGui::Spacing();
         if(ImGui::Button("Open folder")) {
             try {
@@ -1251,14 +1325,9 @@ struct App {
             } catch(const std::exception& error) {mods_status=error.what();mods_error=true;}
         }
         setting_help("Open the folder where your mods are installed.");
-        const auto toolbar_next=[](const char* label) {
-            const auto right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
-            if(ImGui::GetItemRectMax().x+ImGui::CalcTextSize(label).x+ImGui::GetStyle().FramePadding.x*2+ImGui::GetStyle().ItemSpacing.x<=right)
-                ImGui::SameLine();
-        };
-        toolbar_next("Refresh");if(ImGui::Button("Refresh")) refresh_mods();
+        same_line_if_fits("Refresh");if(ImGui::Button("Refresh")) refresh_mods();
         setting_help("Find newly installed or edited mods.");
-        toolbar_next("Check mods");ImGui::BeginDisabled(settings.enabled_mods.empty() || playing);
+        same_line_if_fits("Check mods");ImGui::BeginDisabled(settings.enabled_mods.empty() || playing);
         if(ImGui::Button("Check mods")) {
             try {
                 Xbe image(utf8_path(settings.xbe.data()));Disc disc(utf8_path(settings.disc.data()));
@@ -1274,7 +1343,7 @@ struct App {
                 if(!scripts.runs.empty()) diagnostic_record(scripts.report());
             } catch(const std::exception& error) {mod_conflicts.clear();mods_status=error.what();mods_error=true;}
         }
-        setting_help("Before starting the game, validate replacement images, startup scripts and overlapping content against your original disc. Gameplay callbacks are checked when their events occur.");
+        setting_help("Before starting the game, check textures, startup scripts and conflicts against your disc. Gameplay events are checked during play.");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         if(!mod_conflicts.empty() && ImGui::CollapsingHeader("Mod conflicts")) {
@@ -1286,8 +1355,10 @@ struct App {
         }
         ImGui::Spacing();
         if(ImGui::CollapsingHeader("Adding mods")) {
-            ImGui::TextWrapped("Texture packs use mod.cfg and a textures folder of PNGs. Packs for other games or emulators need conversion. Pack textures take priority over Clean HUD. See BUILDING.txt for pack creation steps.");
-            ImGui::TextWrapped("Game file mods use mod.cfg and a files folder matching the disc paths. Lua scripts use script=startup.lua and script_api=1; they can register gameplay event handlers. Place each mod in its own folder, then refresh. See BUILDING.txt for script creation and the supported events. Executable patches and arbitrary game-memory access are unsupported.");
+            ImGui::TextWrapped("Keep each mod in its own folder with a mod.cfg file, then select Refresh.");
+            ImGui::TextWrapped("Put texture PNGs in a textures folder. Pack textures override Clean HUD. Convert packs made for other games or emulators first.");
+            ImGui::TextWrapped("Put replacement files in a files folder that matches the disc layout. For Lua mods, set script=startup.lua and script_api=1. See BUILDING.txt for supported events and examples.");
+            disabled_text("Executable patches and direct access to game memory are unsupported.");
             ImGui::TextWrapped("Folder: %s",path_text(mods_root).c_str());
         }
         return changed;
@@ -1337,6 +1408,7 @@ struct App {
         return false;
 #else
         if(file_selection) return false;
+        game_files_status.clear();
         file_selection_iso=iso;
         static constexpr SDL_DialogFileFilter filters[]={{"Xbox executable","xbe"},{"Xbox game disc","iso"}};
         SDL_ShowOpenFileDialog(PathSelection::receive,PathSelection::start(file_selection),window,&filters[iso],1,path[0]?path.data():nullptr,false);
@@ -1388,79 +1460,128 @@ struct App {
                 }
             } else backdrop.AddRectFilled(viewport->Pos,{viewport->Pos.x+viewport->Size.x,viewport->Pos.y+viewport->Size.y},IM_COL32(0,0,0,100));
             ImGui::SetNextWindowPos(viewport->GetCenter(),ImGuiCond_Always,{0.5f,0.5f});
-            ImGui::SetNextWindowSize({std::min(1040*ui_scale,viewport->Size.x-32*ui_scale),std::min(740*ui_scale,viewport->Size.y-32*ui_scale)});
+            const bool compact=viewport->Size.x<820*ui_scale || viewport->Size.y<620*ui_scale;
+            const float margin=(compact?16:32)*ui_scale;
+            ImGui::SetNextWindowSize({std::min(1040*ui_scale,viewport->Size.x-margin),std::min(740*ui_scale,viewport->Size.y-margin)});
+            // Keep the denser layout local to settings. Gameplay overlays use the base theme.
+            ImGui::PushFont(nullptr,19);
+            ImGui::PushStyleColor(ImGuiCol_TextDisabled,ImVec4{.66f,.71f,.78f,1});
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{(compact?12:20)*ui_scale,(compact?12:16)*ui_scale});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{12*ui_scale,9*ui_scale});
             ImGui::Begin("Burnout 2: Point of Impact",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoScrollbar);
-            const auto header=ImGui::GetCursorPos();
-            ImGui::Image(logo.Get(),{64*ui_scale,64*ui_scale});
-            ImGui::SetCursorPos({header.x,header.y+74*ui_scale});ImGui::Separator();ImGui::Spacing();
             bool changed=false;
             constexpr const char* categories[]={"Game files","General","Audio","Graphics","Enhancements","Controls","Achievements","Mods","Diagnostics"};
-            constexpr const char* navigation[]={"        Game files","        General","        Audio","        Graphics","        Enhancements","        Controls","        Achievements","        Mods","        Diagnostics"};
             if(select_category>=0 && select_category<int(std::size(categories))) {category=select_category;cancel_bindings();}
             select_category=-1;
-            ImGui::BeginChild("Settings body",{0,-66*ui_scale},0,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-            const float navigation_width=(ImGui::GetContentRegionAvail().x<760*ui_scale?170:190)*ui_scale;
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{10*ui_scale,14*ui_scale});
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{8*ui_scale,6*ui_scale});
-            ImGui::BeginChild("Navigation",{navigation_width,0},ImGuiChildFlags_Borders);
-            ImGui::PushFont(nullptr,12);ImGui::TextDisabled("SETTINGS");ImGui::PopFont();ImGui::Spacing();
-            ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,{0,.5f});
+            const auto space=ImGui::GetContentRegionAvail();
+            const auto& style=ImGui::GetStyle();
+            const float body_height=space.y-ImGui::GetFrameHeight()-2*style.ItemSpacing.y-1;
+            float navigation_width=(compact?158:192)*ui_scale;
+            for(const char* name:categories) navigation_width=std::max(navigation_width,ImGui::CalcTextSize(name).x+56*ui_scale);
+            ImGui::BeginChild("Navigation",{navigation_width,body_height},0,ImGuiWindowFlags_NoBackground);
+            const float logo_size=(compact?48:64)*ui_scale;
+            const auto brand=ImGui::GetCursorPos();
+            ImGui::Image(logo.Get(),{logo_size,logo_size});
+            ImGui::PushFont(heading_font,compact?25:29);
+            ImGui::SetCursorPos({brand.x+logo_size+6*ui_scale,brand.y+style.WindowPadding.y});
+            ImGui::TextUnformatted("Settings");ImGui::PopFont();
+            ImGui::SetCursorPosY(brand.y+logo_size+8*ui_scale);
+            const auto gap=std::floor((compact?3:6)*ui_scale);
+            const auto row_height=std::min(46*ui_scale,std::floor((ImGui::GetContentRegionAvail().y+gap)/std::size(categories))-gap);
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,gap});
             for(int tab=0;tab<int(std::size(categories));++tab) {
-                if(ImGui::Selectable(navigation[tab],category==tab,0,{0,40*ui_scale})) {category=tab;cancel_bindings();}
+                ImGui::PushID(tab);
+                if(ImGui::Selectable("##category",category==tab,0,{0,row_height})) {category=tab;cancel_bindings();}
                 const auto p=ImGui::GetItemRectMin();
-                const auto color=category==tab?IM_COL32(255,139,70,255):IM_COL32(153,166,181,255);
-                settings_icon(*ImGui::GetWindowDrawList(),tab,{p.x+6*ui_scale,p.y+10*ui_scale},color,ui_scale);
-                if(category==tab) ImGui::GetWindowDrawList()->AddRectFilled({p.x-5*ui_scale,p.y+9*ui_scale},{p.x-2*ui_scale,p.y+31*ui_scale},color,2*ui_scale);
+                const float center=p.y+ImGui::GetItemRectSize().y*.5f;
+                auto& draw=*ImGui::GetWindowDrawList();
+                const bool active=category==tab;
+                const auto icon=ImGui::GetColorU32(active?ImGuiCol_CheckMark:ImGuiCol_TextDisabled);
+                settings_icon(draw,tab,{p.x+12*ui_scale,center-10*ui_scale},icon,ui_scale);
+                if(active) draw.AddRectFilled({p.x,center-11*ui_scale},{p.x+3*ui_scale,center+11*ui_scale},icon,2*ui_scale);
+                draw.AddText({p.x+42*ui_scale,center-ImGui::GetFontSize()*.5f},ImGui::GetColorU32(ImGuiCol_Text),categories[tab]);
+                ImGui::PopID();
             }
-            ImGui::PopStyleVar();ImGui::EndChild();ImGui::PopStyleVar(2);
+            ImGui::PopStyleVar();ImGui::EndChild();
             ImGui::SameLine();
-            ImGui::BeginChild("Settings page",{0,0},0,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-            ImGui::PushFont(heading_font,26);ImGui::TextUnformatted(categories[category]);ImGui::PopFont();
-            ImGui::Spacing();
-            ImGui::BeginChild("Options",{0,0},ImGuiChildFlags_Borders);
-            const float browse_width=92*ui_scale;
-            const float path_width=ImGui::GetContentRegionAvail().x-browse_width-ImGui::GetStyle().ItemSpacing.x;
+            ImGui::BeginChild("Settings page",{0,body_height},ImGuiChildFlags_Borders,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+            const auto heading=ImGui::GetCursorPos();
+            const float width=ImGui::GetContentRegionAvail().x;
+            ImGui::PushFont(heading_font,compact?25:29);
+            ImGui::TextUnformatted(categories[category]);
+            const auto title=ImGui::GetItemRectSize();ImGui::PopFont();
+            // While settings are open, keep the counters and recording notice
+            // in the heading so they never cover the navigation or controls.
+            const bool recording=performance.active();
+            const auto* status=recording?"Recording (F9 to save)":
+                ImGui::GetTime()<defaults_message_until?"Defaults restored":"Changes save automatically";
+            std::array<char,80> rates{};
+            if(playing && settings.show_fps) {
+                std::format_to_n(rates.data(),rates.size()-1,"Game {:.0f} FPS    Display {:.0f} FPS{}",
+                    game_rate.value,display_rate.value,recording?"    REC (F9)":"");
+                if(title.x+ImGui::CalcTextSize(rates.data()).x+style.ItemSpacing.x<=width) status=rates.data();
+            }
+            const auto status_width=ImGui::CalcTextSize(status).x;
+            if(width>=title.x+status_width+style.ItemSpacing.x) {
+                ImGui::SetCursorPos({heading.x+width-status_width,heading.y+(title.y-ImGui::GetFontSize())*.5f});
+                ImGui::TextColored(ImGui::GetStyleColorVec4(recording?ImGuiCol_SliderGrabActive:ImGuiCol_TextDisabled),"%s",status);
+            }
+            ImGui::SetCursorPosY(heading.y+title.y+style.ItemSpacing.y);
+            ImGui::Separator();
+            // Keep the heading fixed and give every page its own scroll position.
+            ImGui::PushID(category);
+            const float inset=std::floor(6*ui_scale);
+            ImGui::SetCursorPosX(heading.x-inset);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{inset,inset});
+            ImGui::BeginChild("Options",{width+2*inset,0},ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PopStyleVar();
+            const float browse_width=std::max(86*ui_scale,ImGui::CalcTextSize("Browse").x+2*style.FramePadding.x);
+            const float path_width=ImGui::GetContentRegionAvail().x-browse_width-style.ItemSpacing.x;
                     switch(category) {
                     case 0:
-                        ImGui::SeparatorText("ORIGINAL GAME FILES");
-                        setting_label("Game executable");ImGui::SetNextItemWidth(path_width);
-                        changed|=ImGui::InputText("##Executable",settings.xbe.data(),settings.xbe.size());
-                        setting_help("The supported USA or European Xbox game executable (default.xbe). Changes apply to the next game session.");
-                        ImGui::SameLine();if(ImGui::Button("Browse##xbe",{browse_width,0})) changed|=browse(settings.xbe,false);
-                        setting_help("Select the game executable. Changes save automatically.");
-                        setting_label("Game disc image");ImGui::SetNextItemWidth(path_width);
-                        changed|=ImGui::InputText("##Game disc",settings.disc.data(),settings.disc.size());
-                        setting_help("Your USA or European Xbox XISO disc image. Changes apply to the next game session.");
-                        ImGui::SameLine();ImGui::BeginDisabled(game_files_setup.valid());
+                        section("Xbox disc");
+                        ImGui::TextWrapped("Browse for a US or European Xbox disc image (XISO) to extract and verify default.xbe.");
+                        ImGui::BeginDisabled(game_files_setup.valid());
+                        ImGui::TextUnformatted("Disc image");ImGui::SetNextItemWidth(path_width);
+                        changed|=ImGui::InputTextWithHint("##Game disc","Select an .iso file",settings.disc.data(),settings.disc.size());
+                        setting_help("Use the disc image for your copy of Burnout 2: Point of Impact.",settings.disc.data());
+                        ImGui::SameLine();
                         if(ImGui::Button("Browse##disc",{browse_width,0}) && browse(settings.disc,true)) {changed=true;prepare_game_files();}
+                        setting_help("Choose an Xbox disc image and extract default.xbe.");
+                        ImGui::TextUnformatted("Game executable");ImGui::SetNextItemWidth(path_width);
+                        changed|=ImGui::InputTextWithHint("##Executable","Select default.xbe",settings.xbe.data(),settings.xbe.size());
+                        setting_help("The executable must match the selected disc image.",settings.xbe.data());
+                        ImGui::SameLine();
+                        if(ImGui::Button("Browse##xbe",{browse_width,0})) changed|=browse(settings.xbe,false);
+                        setting_help("Choose an existing default.xbe file.");
                         ImGui::EndDisabled();
-                        setting_help("Select the Xbox game disc image. The game executable is extracted and verified from it automatically.");
-                        ImGui::Spacing();ImGui::TextWrapped("Use the USA or European Xbox release of Burnout 2: Point of Impact as an XISO disc image. Selecting it prepares the game executable automatically.");
+                        if(changed) game_files_status.clear();
                         if(game_files_setup.valid()) ImGui::TextWrapped("Preparing game files...");
                         else if(!game_files_status.empty()) ImGui::TextWrapped("%s",game_files_status.c_str());
-                        if(playing) ImGui::TextWrapped("Use Restart game to load different game files. The window stays open.");
-                        ImGui::Spacing();ImGui::SeparatorText("GAME LANGUAGE");
+                        if(playing) disabled_text("Restart the game to use different files.");
+                        ImGui::Spacing();section("Language");
                         {
-                        const auto* release=configured_executable();
-                        const bool european=release && release->region==4;
-                        setting_label("Language");
-                        ImGui::BeginDisabled(!european);
-                        if(ImGui::BeginCombo("##Game language",std::ranges::find(game_languages,settings.language,&GameLanguage::code)->name)) {
-                            for(const auto& choice:game_languages) {
-                                const bool active=choice.code==settings.language;
-                                if(ImGui::Selectable(choice.name,active)) {settings.language=choice.code;changed=true;}
-                                if(active) ImGui::SetItemDefaultFocus();
+                            const auto* release=configured_executable();
+                            const bool european=release && release->region==4;
+                            setting_label("Game language");
+                            ImGui::BeginDisabled(!european);
+                            const auto* language=european?std::ranges::find(game_languages,settings.language,&GameLanguage::code)->name:
+                                release?"English":"Select a game first";
+                            if(ImGui::BeginCombo("##Game language",language)) {
+                                for(const auto& choice:game_languages) {
+                                    const bool active=choice.code==settings.language;
+                                    if(ImGui::Selectable(choice.name,active)) {settings.language=choice.code;changed=true;}
+                                    if(active) ImGui::SetItemDefaultFocus();
+                                }
+                                ImGui::EndCombo();
                             }
-                            ImGui::EndCombo();
+                            ImGui::EndDisabled();
+                            setting_help("The European release supports five languages. Changes take effect the next time the game starts.");
+                            if(!european) disabled_text(release?"The US release only supports English.":"Select a European game executable to change the language.");
+                            else if(playing && settings.language!=session_language) disabled_text("Restart the game to apply the new language.");
                         }
-                        ImGui::EndDisabled();
-                        setting_help("The language of the game's text. Only the European release offers it; the game reads it when it starts.");
-                        if(!european) ImGui::TextWrapped("%s",release?"The USA release is English only. Choose the European release to select a language.":"Select your game disc first. Only the European release offers a choice of language.");
-                        else if(playing && settings.language!=session_language) ImGui::TextWrapped("Use Restart game to apply the new language.");
-                        else ImGui::TextWrapped("The language applies when the game starts.");
-                        }
-                        ImGui::Spacing();ImGui::SeparatorText("IMPORT XBOX SAVE");
-                        ImGui::TextWrapped("Choose Profile 1, Profile 2 or Profile 3 from your extracted Xbox save. The game imports it into a free profile slot.");
+                        ImGui::Spacing();section("Xbox saves");
+                        ImGui::TextWrapped("Choose Profile 1, 2 or 3 from an extracted Xbox save. It will be copied to an empty slot.");
                         ImGui::BeginDisabled(save_selection || save_import.valid());
                         if(ImGui::Button("Import Xbox save..."))
                             SDL_ShowOpenFileDialog(PathSelection::receive,PathSelection::start(save_selection),window,nullptr,0,nullptr,false);
@@ -1468,64 +1589,72 @@ struct App {
                         if(!save_import_status.empty()) ImGui::TextWrapped("%s",save_import_status.c_str());
                         break;
                     case 1: {
-                        ImGui::SeparatorText("MOTION & PERFORMANCE");
-                        const auto selected=settings.refresh_rate?std::format("{} Hz",settings.refresh_rate):"Unlimited";
-                        setting_label("Refresh rate");
-                        if(ImGui::BeginCombo("##Refresh rate",selected.c_str())) {
+                        section("Performance");
+                        const auto rate_label=[](int rate) {return rate?std::format("{} FPS",rate):"Unlimited";};
+                        setting_label("Frame rate limit");
+                        if(ImGui::BeginCombo("##Refresh rate",rate_label(settings.refresh_rate).c_str())) {
                             for(const auto rate:refresh_rates) {
-                                const auto label=rate?std::format("{} Hz",rate):"Unlimited";const bool active=rate==settings.refresh_rate;
-                                if(ImGui::Selectable(label.c_str(),active)) {settings.select_refresh_rate(rate);changed=true;}
+                                const bool active=rate==settings.refresh_rate;
+                                if(ImGui::Selectable(rate_label(rate).c_str(),active)) {settings.select_refresh_rate(rate);changed=true;}
                                 if(active) ImGui::SetItemDefaultFocus();
                             }
                             ImGui::EndCombo();
                         }
-                        setting_help("Limits the display frame rate without changing game speed. Unlimited removes this limit; V-sync still follows the display.");
-                        ImGui::Spacing();ImGui::SeparatorText("ON-SCREEN INFO");
-                        changed|=ImGui::Checkbox("Show frame rate",&settings.show_fps);
-                        setting_help("Displays the game and display frame rates in the upper-right corner.");
-                        ImGui::Spacing();ImGui::SeparatorText("DISCORD");
-                        changed|=ImGui::Checkbox("Discord Rich Presence",&settings.discord_presence);
-                        setting_help("Shares your current game mode and elapsed time with Discord while its desktop app is running. Turning this off clears the activity.");
+                        setting_help("Limit how many frames the game displays per second without changing game speed.");
+                        disabled_text("V-sync can still limit the frame rate to your display's refresh rate.");
+                        changed|=setting_toggle("Show frame rate",settings.show_fps);
+                        setting_help("Show game and display FPS in the upper-right corner.");
+                        ImGui::Spacing();section("Discord");
+                        changed|=setting_toggle("Discord Rich Presence",settings.discord_presence);
+                        setting_help("Turn this off to clear your activity in Discord.");
+                        disabled_text("Share your game mode and elapsed time while the Discord desktop app is open.");
                         if(settings.discord_presence && game) disabled_text("%s",discord.status().data());
                         break;
                     }
                     case 2: {
-                        ImGui::SeparatorText("OUTPUT");setting_label("Master volume");
-                        bool audio_changed=ImGui::SliderInt("##Master volume",&settings.volume,0,100,"%d%%");
+                        section("Sound");setting_label("Master volume");
+                        bool audio_changed=setting_slider("##Master volume",settings.volume,0,100,"%");
                         setting_help("Applies to both music and sound effects.");
-                        audio_changed|=ImGui::Checkbox("Mute",&settings.muted);
+                        audio_changed|=setting_toggle("Mute all audio",settings.muted);
                         setting_help("Mutes all game audio without changing the master volume.");
-                        audio_changed|=ImGui::Checkbox("Mute on focus loss",&settings.mute_on_focus_loss);
+                        audio_changed|=setting_toggle("Mute when the window is inactive",settings.mute_on_focus_loss);
                         setting_help("Silences game audio while another window has focus. Restores your volume when you return.");
                         changed|=audio_changed;
                         if(audio_changed) update_audio_gain();
-                        ImGui::Spacing();ImGui::SeparatorText("YOUR SOUNDTRACK");
-                        ImGui::BeginDisabled(music_songs==0 || music_importing);
-                        changed|=ImGui::Checkbox("Custom music",&settings.custom_music);
-                        setting_help("Makes imported music available in the game's Music Selection menu. Applies when you start or restart the game.");
-                        ImGui::EndDisabled();
-                        disabled_text("%u songs imported",music_songs);
+                        ImGui::Spacing();section("Custom music");
+                        ImGui::TextWrapped("Import songs for the Music Selection menu. Your original files stay in place.");
                         ImGui::BeginDisabled(music_importing || music_folder_selection!=nullptr);
-                        setting_label("Music folder");ImGui::SetNextItemWidth(path_width);
-                        ImGui::InputText("##Music folder",settings.music_folder.data(),settings.music_folder.size(),ImGuiInputTextFlags_ReadOnly);
+                        ImGui::SetNextItemWidth(path_width);
+                        ImGui::InputTextWithHint("##Music folder","Choose a music folder",settings.music_folder.data(),settings.music_folder.size(),ImGuiInputTextFlags_ReadOnly);
+                        setting_help("Import up to 500 songs from this folder. Subfolders are skipped.",settings.music_folder.data());
                         ImGui::SameLine();if(ImGui::Button("Browse##music",{browse_width,0})) browse_music();
+                        disabled_text("Supports MP3, WAV, WMA, FLAC, M4A and AAC.");
                         ImGui::BeginDisabled(settings.music_folder[0]==0);
                         if(ImGui::Button(playing?"Import music and restart":"Import music")) {
                             music_import_requested=true;music_restart=playing;launch=true;
                         }
-                        setting_help("Imports this folder for Music Selection. Importing while playing restarts the game from the beginning.");
+                        setting_help("Replace your imported songs with this folder's music. Importing during play restarts the game from the beginning.");
                         ImGui::EndDisabled();ImGui::EndDisabled();
-                        ImGui::TextWrapped("MP3, WAV, WMA, FLAC, M4A and AAC. Your original files stay in their folder.");
+                        if(!music_importing) {
+                            const auto count=std::format("{} {} imported",music_songs,music_songs==1?"song":"songs");
+                            same_line_if_fits(count.c_str());
+                            ImGui::AlignTextToFramePadding();
+                            disabled_text("%s",count.c_str());
+                        }
                         const auto progress=music_import.status();
                         if(music_importing) {
                             ImGui::ProgressBar(progress.total?float(progress.completed)/progress.total:0);
                             ImGui::TextWrapped("%s",progress.file.c_str());
                             if(ImGui::Button("Cancel import")) {music_import.cancel();music_restart=false;}
                         } else if(progress.finished) ImGui::TextWrapped("%s",progress.message.c_str());
+                        ImGui::BeginDisabled(music_songs==0 || music_importing);
+                        changed|=setting_toggle("Use imported music",settings.custom_music);
+                        setting_help("Make your songs available in Music Selection the next time the game starts.");
+                        ImGui::EndDisabled();
                         break;
                     }
                     case 3: {
-                        ImGui::SeparatorText("DISPLAY");
+                        section("Display");
                         setting_label("Aspect ratio");
                         if(ImGui::BeginCombo("##Aspect ratio",settings.display_aspect().name)) {
                             for(const auto& choice:display_aspects) {
@@ -1535,41 +1664,40 @@ struct App {
                             }
                             ImGui::EndCombo();
                         }
-                        setting_help("Wider views reveal more of the scene horizontally. HUD proportions and edge placement are preserved. Applies immediately.");
-                        setting_label("Camera FOV");
+                        setting_help("Wider ratios show more of the scene to each side while keeping the HUD in proportion.");
+                        setting_label("Field of view");
                         int fov_percent=int(active_camera_fov());
                         const auto reset_width=ImGui::CalcTextSize("Reset").x+ImGui::GetStyle().FramePadding.x*2;
                         ImGui::SetNextItemWidth(std::max(1.f,ImGui::GetContentRegionAvail().x-reset_width-ImGui::GetStyle().ItemSpacing.x));
-                        if(ImGui::SliderInt("##Camera FOV",&fov_percent,50,150,"%d%%",ImGuiSliderFlags_AlwaysClamp)) {script_fov.reset();settings.camera_fov=fov_percent;changed=true;}
-                        setting_help("Adjusts the driving and replay field of view relative to the original camera. 100% restores the original view. Camera zoom effects and HUD size are preserved. Applies immediately.");
+                        if(setting_slider("##Camera FOV",fov_percent,50,150,"%")) {script_fov.reset();settings.camera_fov=fov_percent;changed=true;}
+                        setting_help("Adjust the view in races and replays. 100% is the original camera angle. Zoom effects and HUD size stay the same.");
                         ImGui::SameLine();
                         if(ImGui::Button("Reset##Camera FOV",{reset_width,0})) {script_fov.reset();settings.camera_fov=100;changed=true;}
                         setting_help("Restores the original camera field of view (100%).");
-                        changed|=ImGui::Checkbox("V-sync",&settings.vsync);
-                        setting_help("Synchronizes presentation with the display to prevent tearing. The display's refresh rate limits the maximum frame rate.");
-                        if(ImGui::Checkbox("Fullscreen",&settings.fullscreen)) {
-                            changed|=apply_fullscreen();
-                        }
-                        setting_help("Switches between a window and fullscreen immediately.");
-                        setting_label("Display filter");
-                        changed|=ImGui::Combo("##Display filter",&settings.display_filter,display_filters,int(std::size(display_filters)));
-                        setting_help("CRT TV adds scanlines, an RGB grille and gentle screen curvature. Applies immediately to the game and its menus.");
-                        ImGui::Spacing();ImGui::SeparatorText("RESOLUTION");
                         {
-                            const auto label=std::format("{}x ({} x {})",settings.resolution_scale,640*settings.resolution_scale,480*settings.resolution_scale);
+                            const auto resolution=[](int scale) {return std::format("{}x ({} x {})",scale,640*scale,480*scale);};
+                            const auto label=resolution(settings.resolution_scale);
                             setting_label("Internal resolution");
                             if(ImGui::BeginCombo("##Resolution",label.c_str())) {
                                 for(int scale=1;scale<=max_resolution_scale;++scale) {
-                                    const auto option=std::format("{}x ({} x {})",scale,640*scale,480*scale);
-                                    if(ImGui::Selectable(option.c_str(),settings.resolution_scale==scale)) {settings.resolution_scale=scale;changed=true;}
+                                    const bool active=settings.resolution_scale==scale;
+                                    if(ImGui::Selectable(resolution(scale).c_str(),active)) {settings.resolution_scale=scale;changed=true;}
+                                    if(active) ImGui::SetItemDefaultFocus();
                                 }
                                 ImGui::EndCombo();
                             }
-                            setting_help("Higher resolutions sharpen geometry and use more GPU power. Original proportions are preserved. Applies immediately.");
+                            setting_help("Higher resolutions sharpen edges and use more graphics memory. 1x is the original resolution.");
                         }
-                        ImGui::Spacing();ImGui::SeparatorText("HDR");
+                        setting_label("Display filter");
+                        changed|=ImGui::Combo("##Display filter",&settings.display_filter,display_filters,int(std::size(display_filters)));
+                        setting_help("CRT TV adds scanlines, an RGB grille and slight screen curvature to the game and menus.");
+                        changed|=setting_toggle("V-sync",settings.vsync);
+                        setting_help("Prevent screen tearing by matching your display's refresh cycle. This can limit the frame rate.");
+                        if(setting_toggle("Fullscreen",settings.fullscreen)) changed|=apply_fullscreen();
+                        setting_help("Switch between windowed and fullscreen play.");
+                        ImGui::Spacing();section("High dynamic range");
                         const auto hdr=renderer->hdr_status();
-                        changed|=ImGui::Checkbox("HDR output",&settings.hdr);
+                        changed|=setting_toggle("HDR output",settings.hdr);
                         setting_help("Expands bright highlights for an HDR display while keeping supported HUD elements at normal brightness. Switches without restarting.");
 #ifdef _WIN32
                         if(settings.hdr && !hdr.available) ImGui::TextWrapped("Enable HDR in Windows for this display. SDR output is used until HDR is available.");
@@ -1578,37 +1706,38 @@ struct App {
 #endif
                         ImGui::BeginDisabled(!settings.hdr);
                         setting_label("Paper white");
-                        changed|=ImGui::SliderInt("##HDR paper white",&settings.hdr_paper_white,80,500,"%d nits");
-                        setting_help("Sets normal image and interface brightness. Adjust for your room; peak highlights are controlled separately.");
+                        changed|=setting_slider("##HDR paper white",settings.hdr_paper_white,80,500," nits");
+                        setting_help("Adjust the brightness of normal whites and the interface. Peak brightness controls the brightest highlights.");
                         bool automatic_peak=settings.hdr_peak==0;
-                        if(ImGui::Checkbox("Use display peak brightness",&automatic_peak)) {
+                        if(setting_toggle("Use the display's peak brightness",automatic_peak)) {
                             settings.hdr_peak=automatic_peak?0:std::clamp(int(std::lround(hdr.display_peak>0?hdr.display_peak:1000)),200,10000);changed=true;
                         }
                         setting_help("Uses the display's reported maximum brightness, or 1000 nits if it is unavailable. Turn off to use your display's calibrated peak.");
                         if(!automatic_peak) {
                             setting_label("Peak brightness");
-                            changed|=ImGui::SliderInt("##HDR peak",&settings.hdr_peak,200,10000,"%d nits",ImGuiSliderFlags_Logarithmic);
+                            changed|=setting_slider("##HDR peak",settings.hdr_peak,200,10000," nits",ImGuiSliderFlags_Logarithmic);
                             setting_help("Match your display's peak brightness. Paper white is capped at this limit.");
                         }
                         ImGui::EndDisabled();
                         break;
                     }
                     case 4: {
-                        ImGui::SeparatorText("WORLD DETAIL");
+                        section("Image quality");
                         constexpr int distances[]={1,2,4};
                         constexpr const char* distance_labels[]={"Original (1x)","2x original","4x original"};
                         int distance=0;for(int i=0;i<3;++i) if(settings.draw_distance==distances[i]) distance=i;
                         setting_label("Draw distance");
                         if(ImGui::Combo("##Draw distance",&distance,distance_labels,3)) {settings.draw_distance=distances[distance];changed=true;}
-                        setting_help("Draws compatible scenery and traffic farther away and keeps traffic bodies and loose parts at full mesh detail. Applies immediately; enabling extra scenery can briefly pause to load it. Higher settings can increase rendering work.");
-                        ImGui::Spacing();ImGui::SeparatorText("IMAGE QUALITY");
+                        setting_help("Show distant scenery and traffic in more detail. Higher settings can reduce frame rate and may briefly pause the game as scenery loads.");
                         constexpr const char* levels[]={"Off (original)","FXAA Low","FXAA Medium","FXAA High","MSAA 2x","MSAA 4x","MSAA 8x"};
                         setting_label("Antialiasing");
                         if(ImGui::BeginCombo("##Antialiasing",levels[settings.antialiasing])) {
                             for(int i=0;i<int(std::size(levels));++i) {
                                 const bool supported=i<4 || renderer->supports_msaa(1U<<(i-3));
                                 ImGui::BeginDisabled(!supported);
-                                if(ImGui::Selectable(levels[i],settings.antialiasing==i)) {settings.antialiasing=i;changed=true;}
+                                const bool active=settings.antialiasing==i;
+                                if(ImGui::Selectable(levels[i],active)) {settings.antialiasing=i;changed=true;}
+                                if(active) ImGui::SetItemDefaultFocus();
                                 if(!supported) setting_help("This MSAA level is unavailable on your graphics device.");
                                 ImGui::EndDisabled();
                             }
@@ -1620,8 +1749,8 @@ struct App {
                         if(ImGui::Combo("##Ambient occlusion",&settings.ambient_occlusion,ao_levels,int(std::size(ao_levels)))) changed=true;
                         setting_help("Adds contact shading around cars and scenery. Higher quality uses more GPU power. Off preserves the original appearance.");
                         ImGui::BeginDisabled(!settings.ambient_occlusion);
-                        setting_label("AO strength");
-                        if(ImGui::SliderInt("##AO strength",&settings.ambient_occlusion_strength,0,100,"%d%%")) changed=true;
+                        setting_label("Occlusion strength");
+                        changed|=setting_slider("##AO strength",settings.ambient_occlusion_strength,0,100,"%");
                         setting_help("Controls the added shading. Lower strength avoids making the game's existing shadows too dark.");
                         ImGui::EndDisabled();
                         constexpr int values[]={0,1,2,4,8,16};
@@ -1629,52 +1758,53 @@ struct App {
                         int selected=0;for(int i=0;i<int(std::size(values));++i) if(settings.anisotropy==values[i]) selected=i;
                         setting_label("Texture filtering");
                         if(ImGui::Combo("##Anisotropic filtering",&selected,filters,int(std::size(filters)))) {settings.anisotropy=values[selected];changed=true;}
-                        setting_help("Keeps road and other textures sharper at an angle. The original game uses anisotropic filtering. Original preserves each texture's settings; higher values use more GPU power.");
-                        ImGui::Spacing();ImGui::SeparatorText("MISCELLANEOUS");
-                        changed|=ImGui::Checkbox("Clean HUD",&settings.clean_hud);
-                        setting_help("Redraws the original HUD lettering, outlines, arrows, menu boxes, wreaths, Xbox button icons and gauges with smooth edges. Also prevents faded Crash bonus numbers from reappearing. Applies immediately.");
-                        changed|=ImGui::Checkbox("Fast load",&settings.fast_load);
-                        setting_help("Finishes loading as soon as the game's assets are ready, without the original loading fades or frame delays. Applies immediately.");
-                        changed|=ImGui::Checkbox("Motion blur",&settings.motion_blur);
-                        setting_help("Enables the original game's scene blur during boosting and other speed effects. Applies immediately.");
-                        changed|=ImGui::Checkbox("Skip intro splash screens",&settings.skip_intro);
-                        setting_help("Skips any remaining intro splash screens after initial loading. If the intro has already finished, this affects the next game session.");
-                        ImGui::Spacing();
+                        setting_help("Sharpen roads and other textures viewed at an angle. Original uses each texture's own filtering settings.");
+                        ImGui::Spacing();section("Visual effects");
+                        changed|=setting_toggle("Clean HUD",settings.clean_hud);
+                        setting_help("Use smoother lettering, outlines, icons and gauges in the HUD and menus.");
+                        changed|=setting_toggle("Motion blur",settings.motion_blur);
+                        setting_help("Use the original blur effect during boosts and other speed effects.");
+                        ImGui::Spacing();section("Startup and loading");
+                        changed|=setting_toggle("Skip intro splash screens",settings.skip_intro);
+                        setting_help("Skip the splash screens after initial loading. If the intro has finished, this takes effect next time.");
+                        changed|=setting_toggle("Fast load",settings.fast_load);
+                        setting_help("Continue as soon as the game files are ready, skipping loading fades and delays.");
                         break;
                     }
                     case 5: {
-                        ImGui::TextWrapped("Gamepads connect automatically. Use Tab or a gamepad to navigate settings.");
                         constexpr const char* devices[]={"Keyboard","Controller 1","Controller 2","Controller 3","Controller 4"};
-                        ImGui::SetNextItemWidth(-FLT_MIN);
+                        setting_label("Input device");
                         if(ImGui::Combo("##Control device",&control_selection,devices,int(std::size(devices)))) cancel_bindings();
+                        setting_help("Controllers connect automatically. Use Tab or a controller to navigate settings.");
                         const bool controller=control_selection>0;const auto port=unsigned(controller?control_selection-1:0);
                         if(controller) {
                             ImGui::TextWrapped("%s",input->controller_name(port));
                             setting_help("Bindings are saved for this player slot and work with compatible controllers. Settings navigation keeps its standard controls.");
-                            ImGui::SeparatorText("CONTROLLER BINDINGS");
+                            section("Controller bindings");
                             if(ImGui::Button("Restore controller defaults")) {
                                 settings.controller_bindings[port]=default_controller_bindings();input->controller_bindings(settings.controller_bindings);cancel_bindings();changed=true;
                             }
                             setting_help("Restores this player's controller bindings. Other players keep their settings.");
                             if(!input->controller_id(port)) ImGui::TextWrapped("Connect a compatible controller to assign its controls.");
                             if(controller_binding_action>=0) {
-                                ImGui::TextWrapped(input->capture_state()==ControllerCapture::neutral?"Release the controls, then press a button, pull a trigger or move a stick.":"Press a button, pull a trigger or move a stick. Esc cancels; waiting 10 seconds also cancels.");
+                                ImGui::TextWrapped(input->capture_state()==ControllerCapture::neutral?"Release all controls, then press a button, pull a trigger or move a stick.":"Press a button, pull a trigger or move a stick within 10 seconds. Press Esc to cancel.");
                                 if(ImGui::Button("Cancel binding")) cancel_bindings();
                             }
                         } else {
-                            if(ImGui::Checkbox("Keyboard controller",&settings.keyboard)) {input->keyboard(settings.keyboard);changed=true;}
-                            setting_help("Enables keyboard controls. Connected gamepads work automatically.");
-                            ImGui::SeparatorText("KEYBOARD BINDINGS");
+                            if(setting_toggle("Use keyboard controls",settings.keyboard)) {input->keyboard(settings.keyboard);changed=true;}
+                            setting_help("Control the game with the keyboard. Connected controllers still work.");
+                            section("Keyboard bindings");
                             if(ImGui::Button("Restore keyboard defaults")) {settings.bindings=default_keyboard_bindings();input->bindings(settings.bindings);cancel_bindings();changed=true;}
                             setting_help("Restores the original keyboard bindings.");
                         }
-                        if(ImGui::BeginTable("Bindings",3,ImGuiTableFlags_RowBg)) {
+                        if(ImGui::BeginTable("Bindings",3,ImGuiTableFlags_RowBg|ImGuiTableFlags_PadOuterX)) {
                             ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthStretch);
-                            ImGui::TableSetupColumn(controller?"Control":"Key",ImGuiTableColumnFlags_WidthFixed,std::clamp(ImGui::GetContentRegionAvail().x*.4f,120*ui_scale,230*ui_scale));
-                            ImGui::TableSetupColumn("Clear",ImGuiTableColumnFlags_WidthFixed,55*ui_scale);
+                            ImGui::TableSetupColumn(controller?"Control":"Key",ImGuiTableColumnFlags_WidthFixed,std::clamp(ImGui::GetContentRegionAvail().x/3,120*ui_scale,230*ui_scale));
+                            ImGui::TableSetupColumn("##Clear",ImGuiTableColumnFlags_WidthFixed,ImGui::CalcTextSize("Clear").x+2*style.FramePadding.x);
                             constexpr unsigned order[]={15,14,16,17,8,9,4,5,0,1,2,3,10,11,12,13,6,7,18,19,20,21,22,23};
                             for(const auto i:order) {
-                                ImGui::PushID(int(i));ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::TextWrapped("%s",input_actions[i].label.data());
+                                ImGui::PushID(int(i));ImGui::TableNextRow();ImGui::TableNextColumn();
+                                ImGui::AlignTextToFramePadding();ImGui::TextWrapped("%s",input_actions[i].label.data());
                                 ImGui::TableNextColumn();
                                 if(controller) {
                                     const auto name=input->controller_binding_name(port,settings.controller_bindings[port][i]);
@@ -1686,15 +1816,18 @@ struct App {
                                     const auto code=SDL_Scancode(settings.bindings[i]);
                                     const auto* name=code?SDL_GetKeyName(SDL_GetKeyFromScancode(code,SDL_KMOD_NONE,false)):"Unbound";
                                     if(ImGui::Button(binding_action==int(i)?"Press a key...":name,{-FLT_MIN,0})) {cancel_bindings();binding_action=int(i);}
-                                    setting_help("Click, then press a key. Esc cancels. Esc, F1, F8 and F9 are reserved for settings and captures.");
+                                    setting_help("Select a binding and press a key. Esc cancels. F1, F8 and F9 are reserved for settings and captures.");
                                 }
-                                ImGui::TableNextColumn();if(ImGui::SmallButton("Clear")) {
+                                ImGui::TableNextColumn();
+                                ImGui::BeginDisabled(controller?settings.controller_bindings[port][i].source==ControllerSource::none:settings.bindings[i]==0);
+                                if(ImGui::Button("Clear##remove",{-FLT_MIN,0})) {
                                     if(controller) {
                                         auto& binding=settings.controller_bindings[port][i];changed|=binding.source!=ControllerSource::none;binding={};input->controller_bindings(settings.controller_bindings);
                                     } else {changed|=settings.bindings[i]!=0;settings.bindings[i]=0;input->bindings(settings.bindings);}
                                     cancel_bindings();
                                 }
                                 setting_help("Removes this binding.");
+                                ImGui::EndDisabled();
                                 ImGui::PopID();
                             }
                             ImGui::EndTable();
@@ -1703,70 +1836,72 @@ struct App {
                     }
                     case 6:achievements_interface();break;
                     case 7:changed|=mods_interface();break;
-                    case 8:
-                        ImGui::SeparatorText("CAPTURE & PERFORMANCE");
+                    case 8: {
+                        section("Capture and performance");
                         if(ImGui::Button("Capture frame (F8)")) capture_frame();
                         setting_help("Saves a window image and display details in build/captures. During a game, also saves the game frame and audio.");
+                        const auto* record=performance.active()?"Save recording (F9)":"Record performance (F9)";
+                        same_line_if_fits(record);
                         ImGui::BeginDisabled(!playing);
-                        if(ImGui::Button(performance.active()?"Save performance (F9)":"Record performance (F9)")) toggle_performance();
+                        if(ImGui::Button(record)) toggle_performance();
                         setting_help("Record a slowdown, then press F9 to save. Recording stops after 60 seconds. F8 also saves performance while recording.");
                         ImGui::EndDisabled();
-                        if(!playing) disabled_text("Performance recording is available while a game is running.");
-                        ImGui::Spacing();ImGui::SeparatorText("ACTIVITY");
-                        if(log_messages.empty()) ImGui::TextUnformatted("No messages yet.");
+                        if(!playing) disabled_text("Start a game to record performance.");
+                        else disabled_text("Press F9 to start or save a recording. Recordings stop after 60 seconds.");
+                        ImGui::Spacing();section("Recent activity");
+                        if(log_messages.empty()) disabled_text("No messages yet.");
                         for(auto message=log_messages.rbegin();message!=log_messages.rend();++message) {
-                            ImGui::TextWrapped("%s",message->c_str());ImGui::Spacing();
+                            ImGui::TextWrapped("%s",message->c_str());
                         }
                         break;
                     }
-            ImGui::EndChild();ImGui::EndChild();ImGui::EndChild();
+                    }
+            ImGui::EndChild();ImGui::PopID();ImGui::EndChild();
             settings_dirty|=changed;
             settings_pending|=changed;
             ImGui::Separator();
-            const auto available=ImGui::GetContentRegionAvail().x,spacing=ImGui::GetStyle().ItemSpacing.x;
-            const float count=playing?4.0f:3.0f;
-            const auto button_width=std::clamp((available-spacing*(count-1))/count,1.0f,145*ui_scale);
-            const auto row_width=button_width*count+spacing*(count-1);
-            const auto footer=ImGui::GetCursorPos();
-            if(available-row_width>175*ui_scale) {
-                ImGui::AlignTextToFramePadding();
-                disabled_text(ImGui::GetTime()<defaults_message_until?"Defaults restored":"Changes save automatically");
-            }
-            ImGui::SetCursorPos({footer.x+available-row_width,footer.y});
             const bool importing=music_importing || music_import_requested || texture_pack_selection || texture_pack_install.valid() || save_selection || save_import.valid() || game_files_setup.valid();
+            const auto available=ImGui::GetContentRegionAvail().x,spacing=style.ItemSpacing.x;
+            const float count=playing?4.0f:3.0f;
+            const float button_width=std::min((available-spacing*(count-1))/count,146*ui_scale);
+            const auto free_width=available-(button_width+spacing)*(count-1);
+            const auto exit_width=std::min(navigation_width,free_width);
+            if(ImGui::Button("Exit game",{exit_width,0})) exit_game();
+            setting_help("Save your changes and close the game.");
+            ImGui::SameLine(ImGui::GetCursorPosX()+free_width+spacing);
             ImGui::BeginDisabled(importing);
+            if(ImGui::Button("Restore defaults",{button_width,0})) {
+                restore_defaults();defaults_message_until=ImGui::GetTime()+3;
+            }
+            setting_help("Reset all settings, including keyboard and controller bindings. File locations and game progress are kept.");
+            if(playing) {
+                ImGui::SameLine();
+                if(ImGui::Button("Restart game",{button_width,0})) {cancel_bindings();launch=true;}
+                setting_help("Restart from the beginning with the saved settings.");
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!playing && importing);
             ImGui::PushStyleColor(ImGuiCol_Text,ImVec4{.08f,.07f,.06f,1});
             ImGui::PushStyleColor(ImGuiCol_Button,ImVec4{1,.49f,.19f,1});
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4{1,.61f,.34f,1});
             ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4{.90f,.40f,.12f,1});
-            if(ImGui::Button(playing?"Restart game":"Start game",{button_width,0})) {
+            ImGui::PushStyleColor(ImGuiCol_Border,ImVec4{0,0,0,0});
+            if(ImGui::Button(playing?"Return to game":"Start game",{button_width,0})) {
                 cancel_bindings();std::error_code missing;
                 // A typed disc path, or copied settings without the executable, gets the same first-run setup.
-                if(!playing && settings.disc[0] && !std::filesystem::is_regular_file(utf8_path(settings.xbe.data()),missing)) {launch_after_setup=true;prepare_game_files();}
+                if(playing) show_settings=false;
+                else if(settings.disc[0] && !std::filesystem::is_regular_file(utf8_path(settings.xbe.data()),missing)) {launch_after_setup=true;prepare_game_files();}
                 else launch=true;
             }
-            ImGui::PopStyleColor(4);
-            setting_help(playing?"Restarts the game from the beginning with the saved settings. The window stays open.":
-                "Starts the game with these settings. Changes save automatically. Esc opens or closes settings.");
+            ImGui::PopStyleColor(5);
+            setting_help(playing?"Return to the game. Esc also closes settings.":"Start the game with these settings. Press Esc to reopen settings during play.");
             ImGui::EndDisabled();
-            if(playing) {
-                ImGui::SameLine();
-                if(ImGui::Button("Return to game",{button_width,0})) {show_settings=false;cancel_bindings();}
-                setting_help("Returns to the game. Changes save automatically. Esc opens or closes settings.");
-            }
-            ImGui::SameLine();ImGui::BeginDisabled(importing);
-            if(ImGui::Button("Restore defaults",{button_width,0})) {
-                restore_defaults();defaults_message_until=ImGui::GetTime()+3;
-            }
-            setting_help("Restores settings across all categories, including key and controller bindings. Keeps your file locations and game progress.");
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            if(ImGui::Button("Exit game",{button_width,0})) exit_game();
-            setting_help("Closes the game and the window. Pending setting changes save automatically.");
             if(!ImGui::IsAnyItemActive() || !show_settings || launch) save_settings();
             ImGui::End();
+            ImGui::PopStyleVar(2);ImGui::PopStyleColor();ImGui::PopFont();
         }
-        if(playing && settings.show_fps) {
+        if(!show_settings && playing && settings.show_fps) {
             const auto* viewport=ImGui::GetMainViewport();
             ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-12*ui_scale,viewport->WorkPos.y+12*ui_scale},ImGuiCond_Always,{1,0});
             ImGui::SetNextWindowBgAlpha(0.65f);
@@ -1776,7 +1911,7 @@ struct App {
             ImGui::Text("Game: %.0f FPS",game_rate.value);
             ImGui::End();
         }
-        if(performance.active()) {
+        if(!show_settings && performance.active()) {
             ImGui::SetNextWindowPos({12*ui_scale,12*ui_scale},ImGuiCond_Always);ImGui::SetNextWindowBgAlpha(.65f);
             ImGui::Begin("Performance recording",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoFocusOnAppearing);
             ImGui::TextUnformatted("Recording performance - F9 saves");ImGui::End();
@@ -2229,7 +2364,8 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
         do {app.poll();SDL_Delay(1);} while(app.texture_pack_install.valid() && SDL_GetTicksNS()<deadline);
         if(app.texture_pack_install.valid() || app.mods_error || app.launch || app.available_mods.size()!=1 ||
            !app.available_mods[0].texture_pack || app.settings.enabled_mods!=std::vector<std::string>{"window-preview"} ||
-           Preferences(true,preferences).enabled_mods!=app.settings.enabled_mods || app.mods_status.find("Restart")==std::string::npos)
+           Preferences(true,preferences).enabled_mods!=app.settings.enabled_mods || app.mods_status.empty() ||
+           !std::string_view(app.mod_change_hint()).starts_with("Restart"))
             throw std::runtime_error("Settings texture pack installation did not persist or changed the active session");
         app.playing=false;
     }
@@ -2394,7 +2530,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     app.renderer->present(false);
     images<<std::format(",{{\"category\":\"achievements-complete\",\"image\":{}}}",json(path_text(unlocked_image)));
     const auto click_reset=[&] {
-        ui.AddMousePosEvent(500,252);settings_frame();
+        ui.AddMousePosEvent(500,138);settings_frame();
         ui.AddMouseButtonEvent(0,true);settings_frame();
         ui.AddMouseButtonEvent(0,false);settings_frame();
         for(unsigned frame=0;frame<2;++frame) settings_frame();

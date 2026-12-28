@@ -393,7 +393,7 @@ images pass checks; a failed update preserves the previous version. Installation
 runs in the background, including while playing; the current session keeps its
 already loaded images until restart.
 
-Packs appear alongside game file mods with the same Enabled checkboxes and
+Packs appear alongside game file mods with the same Enabled switches and
 up/down priority arrows. The lower enabled pack wins when images overlap.
 Disable a pack and restart to restore the original textures. Check mods validates
 enabled images and their memory use and lists both image and disc-file conflicts.
@@ -580,7 +580,7 @@ Game file mods
 Mods replace files from the original disc without changing the disc or saves.
 Open Mods in settings, then Open folder. Each mod has its own folder beside
 the game executable, under mods. Refresh after installing or editing a mod.
-Use the Enabled checkboxes to choose mods. Expand a mod's name for its details.
+Use the Enabled switches to choose mods. Expand a mod's name for its details.
 Short descriptions below the names explain what each mod changes.
 Enabled mods appear first; when several are enabled, use the up/down arrows to
 set their order. The lower enabled mod is used when files overlap. Check mods reports
@@ -995,20 +995,23 @@ bindings, independent players, capture, disconnection and rumble. Hidden setting
 checks verify capture, cancellation and saving without booting the game.
 The executable opens an SDL3 window without creating a terminal. Command-line
 diagnostics retain redirected output and can attach to the caller's terminal.
-Persistent Dear ImGui settings use a sidebar for Game files, General, Audio,
-Graphics, Enhancements, Controls and Diagnostics. The charcoal/orange interface
-uses Windows UI fonts, custom vector icons, scrollable option panels and pinned
-game buttons. Fonts are loaded from Windows, not redistributed. Keyboard and
-gamepad navigation are enabled, and descriptions appear in hover tooltips.
+The Settings sidebar lists Game files, General, Audio, Graphics, Enhancements,
+Controls, Achievements, Mods and Diagnostics. Each page keeps its own scroll
+position. The sidebar, page heading and game buttons stay visible while you
+scroll. Select a switch or its label to change a setting. Keyboard and gamepad
+navigation are supported. Hover over a control for details.
+The interface loads fonts from the operating system.
 The settings panel, text and controls follow the monitor's display scaling
 and fit the available window when it is resized or moved between monitors.
 Diagnostics contains capture/performance controls and the latest 64 startup,
 capture and error messages, newest first.
 Esc toggles settings; F1 remains an alias.
-General selects the presentation limit, defaulting to 60 Hz independently of the
-monitor, and has a frame-rate counter toggle. Each completed game frame is
-presented once. Absolute SDL3 deadlines avoid catch-up bursts after stalls or
-rate changes; the guest video callback stays at 60 Hz. V-sync can still limit
+General > Frame rate limit defaults to 60 FPS independently of the monitor.
+Enable "Show frame rate" to see both game and display FPS. The counter moves
+from the upper-right corner to the page heading while Settings is open.
+Each completed game frame is presented once. Absolute SDL3 deadlines avoid
+catch-up bursts after stalls or rate changes. The guest video callback
+stays at 60 Hz. V-sync can still limit
 presentation to the physical display. Frame generation has been removed.
 Gameplay uses the original fixed simulation steps. Vehicle and camera poses
 are smoothed between those steps for drawing at the selected display rate.
@@ -1017,19 +1020,21 @@ the original text blur keeps its duration and follows the same display timing.
 Loading animations follow elapsed time, including during blocking loads.
 Track animations, screen fades and boost blur retain their original timing at
 higher refresh rates, including pause and slow motion.
-Audio controls master volume and mute through SDL3's output gain. Mute on focus
-loss optionally silences the output while another window has focus and restores
-the selected volume on return; playback keeps its place. Browse a music
-folder and choose Import music to make its songs available in the original
-Music Selection menu. Each import replaces the collection with up to 500 files
-from that folder, without scanning subfolders. Folder and filenames provide
-the collection and song names. MP3, WAV, WMA, FLAC, M4A and AAC are supported
+Audio controls master volume and mute through SDL3's output gain. Turn on
+"Mute when the window is inactive" to silence the game while using another
+window. Playback keeps its place and the selected volume returns when you
+switch back. Browse for a music folder and choose Import music to make its
+songs available in the original Music Selection menu. Each import replaces
+the collection with up to 500 files from that folder, without scanning
+subfolders. Folder and file names provide the collection and song names.
+MP3, WAV, WMA, FLAC, M4A and AAC are supported
 through Windows Media Foundation; missing media components need the Media Feature
 Pack. The originals are read only, and cancellation preserves the previous cache.
 Import runs outside gameplay, with progress and cancellation; importing during
-play ends the session and restarts from the beginning after success. The Custom
-music checkbox applies when starting or restarting. Converted WMA files and the
-original-format catalogue are stored in data/local/custom-music beside b2.exe.
+play ends the session and restarts from the beginning after success. The
+"Use imported music" switch takes effect at the next start or restart.
+Converted WMA files and the original-format catalogue are stored in
+data/local/custom-music beside b2.exe.
 The compiled Xbox code discovers and plays them through read-only native storage.
 Windows media libraries are delay-loaded and only needed for importing.
 
@@ -1136,7 +1141,8 @@ achievement's saved unlock. Bronze-or-better repeat Crash Zone results qualify.
 Aggregate goals count medals and completions already in the loaded game profile,
 and are checked when you next complete the relevant event. Championship finishes
 at Custom Series Qualifier; Custom Series finishes at Heart Attack Grand Prix.
-Each achievement uses the project icon; locked achievements appear at half opacity.
+The progress bar shows how many achievements you have unlocked. Locked entries
+use a dimmed project icon and keep their descriptions readable.
 Unlocking shows a five-second notification with a 250 ms fade-in, a 350 ms fade-out
 and the supplied achievement sound. The sound follows master volume, mute and
 focus muting. Reset achievements asks for confirmation before clearing achievement
@@ -1153,7 +1159,7 @@ Select Widescreen (16:10) for displays such as 1280x800 or 1920x1200.
 It saves as aspect_ratio=4. Existing settings keep their original values.
 Select Super ultrawide (32:9) for a 5120x1440 display. Fullscreen uses the
 desktop resolution and preserves the selected aspect ratio.
-Camera FOV adjusts driving and replay views from 50% to 150% of the
+Graphics > Field of view adjusts driving and replay views from 50% to 150% of the
 original vertical angle.
 100% and Reset restore the original view. Higher values show more of the scene;
 lower values zoom in. Camera zoom effects are preserved, with effective angles
@@ -1166,9 +1172,9 @@ The camera's drawing scope updates its view/frustum and restores the
 simulation lens afterwards; ambient occlusion receives the rendered lens.
 Native CPU and hidden-window diagnostics cover the setting without booting;
 gameplay appearance and performance still need a manual check.
-Enhancements /
-Miscellaneous includes Motion blur, enabled by default, and Fast load, disabled
-by default. Fast load removes loading fades and display pacing while the original
+Enhancements > Visual effects includes Motion blur, enabled by default.
+Enhancements > Startup and loading includes Fast load, disabled by default.
+Fast load removes loading fades and display pacing while the original
 asset loaders finish; it does not bypass file-completion checks or change gameplay
 timing. These settings apply during play; existing widescreen settings
 migrate to 16:9.
@@ -1191,7 +1197,7 @@ live changes and resource release without booting. Actual HDR display appearance
 requires a manual check on an HDR monitor; offline checks do not establish it.
 The output follows Microsoft's FP16/scRGB guidance:
 https://learn.microsoft.com/windows/win32/direct3darticles/high-dynamic-range
-Clean HUD, enabled by default in Enhancements / Miscellaneous, redraws the
+Clean HUD, enabled by default in Enhancements > Visual effects, redraws the
 original lettering, including accented letters and ligatures, digits, punctuation,
 mathematical signs, copyright/trademark marks and font arrows. It also redraws
 menu arrows and indicators, rounded menu boxes, laurel wreaths, Xbox button icons,
@@ -1219,8 +1225,8 @@ The cursor hides after two seconds without mouse input while the window has
 keyboard and mouse focus. Mouse movement, buttons and scrolling restore it;
 holding a mouse button keeps it visible. Settings preserve normal cursor shapes
 while it is visible.
-The game buttons share a centered row. Exit game saves pending setting changes
-and closes the app through the same path as closing the window.
+The orange button starts the game or returns to the current session.
+Exit game saves pending changes and closes the app.
 Restart game ends the current session
 through the native scheduler's cancellation path, releases its audio, pending
 reads and guest stacks, and starts a fresh session in the same window.
