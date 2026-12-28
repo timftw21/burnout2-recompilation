@@ -240,6 +240,7 @@ struct Xbox::State {
     std::chrono::steady_clock::time_point video_started;
     std::uint64_t video_ticks=0,vblank_callbacks=0;
     GameTiming game_timing;
+    bool loading_frame=false;
     Presentation presentation;
     static constexpr std::uint32_t world_base=0x8A000000,world_stride=0x3C000,world_scratch=0x0E000000;
     std::vector<std::byte> world_storage;
@@ -2428,6 +2429,29 @@ struct Xbox::State {
         default:throw NativeBoundary(address,"unsupported title enhancement site");
         }
     }
+    void preload_race_hud() {
+        // Wait for the original loader to finish registering the vehicle
+        // rasters. 2674C..267ED selects the player model's speedometer and
+        // 1E4FD supplies the shared boost meter to the other HUD widget.
+        // Modes without a complete instrument set still resolve their
+        // textures normally on first use.
+        const auto field=[&](std::uint32_t object,unsigned offset=0) {
+            if(!object || object>UINT32_MAX-offset || !memory.try_access(object+offset,4)) return 0U;
+            return memory.load<std::uint32_t>(object+offset);
+        };
+        const auto preload=[&](std::uint32_t texture) {
+            const auto resource=field(field(texture),0x34);
+            if(resource) gpu->preload_ui(field(resource,4),field(resource,12));
+        };
+        for(unsigned i=0;i<2;++i) {
+            const auto racer=memory.load<std::uint32_t>(0x2FE370+i*4);
+            if(field(racer,0xCC4)!=1) continue;
+            const auto model=field(racer,0xCEC);
+            const auto instruments=field(model,0xCE8);
+            preload(field(instruments));
+            preload(memory.load<std::uint32_t>(0x4CB6C0));
+        }
+    }
     void graphics_helper(Cpu& cpu,std::uint32_t entry,std::uint32_t return_pc,std::span<const std::uint32_t> arguments={}) {
         const auto registers=cpu.registers;
         const auto flags=cpu.flags,pc=cpu.eip;
@@ -2472,6 +2496,9 @@ struct Xbox::State {
         gpu_cursor=memory.load<std::uint32_t>(context+0x24);
         gpu=std::make_unique<Gpu>(*graphics,memory,notification);
         gpu->flip=[this] {
+            if(loading_frame && !game_timing.loading && host.clean_hud && memory.load<std::uint32_t>(0x34AB58))
+                preload_race_hud();
+            loading_frame=game_timing.loading!=0;
             if(graphics->needs_motion_camera()) {
             // 92030 reads the main world camera through this original holder;
             // frontend drawing uses 443EC0. Read their real clip and view data.
@@ -3760,6 +3787,14 @@ struct Xbox::State {
 Xbox::Xbox(Xbe& image,Memory& memory,std::span<std::byte> ram,const std::filesystem::path& disc,XboxHost host):state_(std::make_unique<State>(image,memory,ram,disc,std::move(host))) {}
 Xbox::~Xbox()=default;
 bool Xbox::fast_loading() const {return state_->host.fast_load && state_->game_timing.loading_started;}
+Xbox::RaceView Xbox::race_view() const {
+    const auto& s=*state_;
+    // 133D0 selects the course. 92030 uses the primary camera wrapper at
+    // 443EB0. Only ADCA0 driving-camera updates count, excluding intro shots.
+    return {s.memory.load<std::uint32_t>(0x34AB58),s.memory.load<std::uint32_t>(0x48A150),
+            s.game_timing.loading!=0,s.presentation.chase_camera(s.memory.load<std::uint32_t>(0x443EB0),s.game_timing.step),
+            s.game_timing.step};
+}
 const char* Xbox::activity() const {
     const auto& memory=state_->memory;
     // The frontend selects a scene through 2FE318 at 133D0. Its initializer

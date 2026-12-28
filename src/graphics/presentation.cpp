@@ -140,6 +140,11 @@ std::optional<std::array<float,3>> Presentation::camera_lens(std::uint32_t addre
     for(const auto& camera:cameras_) if(camera.address==address && camera.rendered_valid) return camera.rendered;
     return std::nullopt;
 }
+bool Presentation::chase_camera(std::uint32_t wrapper,std::uint64_t step) const {
+    for(const auto& c:cameras_) if(c.wrapper==wrapper && c.address && c.touched==step)
+        return c.controller==0 && c.mode==1;
+    return false;
+}
 void Presentation::cameras(Cpu& cpu,Memory& memory) {
     const auto& timing=*cpu.game_timing;
     for(auto& camera:cameras_) camera.rendered_valid=false;

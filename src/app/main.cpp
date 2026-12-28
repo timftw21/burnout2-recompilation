@@ -324,6 +324,7 @@ int main(int argc, char** argv) {
                          "  b2 --check-cpu [XBE]\n  b2 --check-input\n  b2 --bench-cpu [ITERATIONS]\n"
                          "  b2 --check-boot XBE [VISIT_BUDGET] [--disc ISO] [--frame PNG] [--memory ADDRESS:BYTES] [--break ADDRESS[:HIT]]\n"
                          "  b2 --run-game XBE [--disc ISO] [--seconds N] [--frame PNG] [--controls SCRIPT] [--settings CFG] [--memory ADDRESS:BYTES] [--trace-io]\n"
+                         "  b2 --benchmark-airport XBE ISO PROFILE OUTPUT_DIRECTORY [--profile]\n"
                          "  b2 --check-window PNG [--warp]\n  b2 --check-audio [EFFECTS_IMAGE OUTPUT_DIRECTORY]\n"
                          "  b2 --check-effects IMAGE\n  b2 --check-spatial XBE [OUTPUT_DIRECTORY]\n"
                          "  b2 --inspect-effects XBE IMAGE OUTPUT_DIRECTORY\n"
@@ -383,6 +384,8 @@ int main(int argc, char** argv) {
         if(command=="--check-window" && (argc==3 || (argc==4 && std::string_view(argv[3])=="--warp"))) {
             std::cout<<b2::check_window(argv[2],argc==4)<<'\n';return 0;
         }
+        if(command=="--benchmark-airport" && (argc==6 || (argc==7 && std::string_view(argv[6])=="--profile")))
+            return b2::benchmark_airport(argv[2],argv[3],argv[4],argv[5],argc==7);
         if(command=="--run-game" && argc>=3) {
             std::filesystem::path disc,frame,controls,settings="data/local/settings.cfg";unsigned seconds=0;std::vector<MemorySlice> slices;bool trace_io=false;
             for(int index=3;index<argc;++index) {

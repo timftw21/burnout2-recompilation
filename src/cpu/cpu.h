@@ -182,16 +182,25 @@ public:
     class Primary {
         friend class Memory;
         Memory& owner_;
-        const std::uint32_t base_;
+        const std::uint32_t base_,alias_base_,alias_begin_;
         const std::span<std::byte> bytes_;
         const std::uint32_t word_limit_;
-        explicit Primary(Memory& owner):owner_(owner),base_(owner.base_),bytes_(owner.bytes_),
+        explicit Primary(Memory& owner):owner_(owner),base_(owner.base_),
+            alias_base_(base_|~owner.primary_alias_mask_),
+            alias_begin_(owner.primary_alias_begin_|~owner.primary_alias_mask_),bytes_(owner.bytes_),
             word_limit_(bytes_.size()>=4?static_cast<std::uint32_t>(bytes_.size()-3):0) {}
-        // Inline one direct RAM check per guest access. Memory already handles
-        // aliases, devices and other mappings in the shared slow path.
+        // map() only folds a suffix above primary RAM that shares its end.
+        // Both offsets therefore use the same upper bound. Check the start
+        // of the alias separately to leave the kernel prefix untouched.
         __forceinline std::byte* pointer(std::uint32_t address,std::size_t size) const {
-            const auto offset=address-base_;
-            if(size==4) return offset<word_limit_?bytes_.data()+offset:nullptr;
+            // Keep ordinary word loads and stores independent of alias selection.
+            if(size==4) {
+                const auto direct=address-base_;
+                if(direct<word_limit_) return bytes_.data()+direct;
+                const auto alias=address-alias_base_;
+                return address>=alias_begin_ && alias<word_limit_?bytes_.data()+alias:nullptr;
+            }
+            const auto offset=address-(address>=alias_begin_?alias_base_:base_);
             // Primary storage cannot wrap. An underflow offset is at least
             // its length, so only positive widths can use this 32-bit offset.
             if(size && size<=UINT32_MAX && std::uint64_t(offset)+size<=bytes_.size()) return bytes_.data()+offset;

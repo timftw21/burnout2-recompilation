@@ -192,7 +192,7 @@ public:
     PreparedState prepare(const RenderState&); // Borrowed bindings, valid for this renderer's lifetime.
     std::uint32_t prepare_program(const VertexProgram&, bool launch = false);
     std::uint32_t prepare_fixed(const FixedTransform& = {});
-    void snapshot_constants(std::uint32_t program,const VertexConstants& source,VertexConstants& destination,std::uint32_t& previous);
+    void snapshot_constants(std::uint32_t program,const VertexConstants& source,VertexConstants& destination);
     std::uint32_t prepare_layout(std::uint32_t program,const VertexLayout&);
     void launch_program(std::uint32_t program, VertexConstants&, const ProgramVertex&);
     void begin(std::uint32_t argb = 0xFF000000, float depth = 1, bool clear_target = true);

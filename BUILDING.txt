@@ -1300,12 +1300,26 @@ budget. Validity flags preserve unavailable measurements. Audio mix batches have
 separate atomic elapsed-time and budget-overrun counters.
 
 GPU timestamps sum nonoverlapping render, copy/resource and display
-spans, excluding idle gaps and the ImGui overlay. An opt-in pool of eight frames
+spans, excluding gaps between spans and the ImGui overlay. They can include
+time waiting for commands within a span. Texture timing on the GPU starts
+after CPU conversion and HUD drawing. An opt-in pool of eight frames
 with 64 spans each avoids waits/flushes for timing; missing spans, invalid clocks
 and results still pending at save are explicit. Normal play allocates no recorder
 or extra timing pool and performs no sampling or per-frame disk writes.
-Recorder capacity is 4096 source frames, 65536 checkpoint samples, 128 resource
-samples and 2048 operation buckets; bound hits are reported.
+Recorder capacity is 21,601 source frames (one minute at 360 Hz plus the first
+partial frame), 65,536 checkpoint samples, 128 resource samples and 2048 operation
+buckets. The limits object reports any dropped records.
+
+In performance.json, start with slowest_frames. Each entry identifies the
+phase that rose furthest above its own average on that frame. Use the frame ID
+to find all phase times and counters in frames. Checkpoints carry a timestamp,
+original address and thread ID on the same timeline. Compare work_over_budget
+and gpu_over_budget with frames_over_budget to distinguish main-thread work,
+measured GPU time and frame delivery. Only complete GPU samples count toward
+gpu_over_budget. Per-phase distributions and counter totals exclude partial and
+capture frames. The operation list covers the full recording and splits CPU
+work on graphics commands into packets, draw setup, state and texture handling,
+and batch submission. Sampler misses count actual sampler creations.
 
 Offline inspection and focused recorder validation require no game boot:
 
@@ -1339,12 +1353,9 @@ Push-buffer RAM is validated once per bounded submission, with packet boundaries
 still checked.
 The original audio calculator retains derived listener orientation between
 sources; moving listeners and immediate/deferred settings remain effective.
-research/performance.txt records measured optimization batches. The latest
-15-second Airport Terminal 3 benchmark measured about 223 original FPS on a
-Ryzen 5 5600X and RTX 5060 Ti at 1x, widescreen, 240 Hz selected, interpolation
-off and V-sync off, using the local LLVM profile-guided build. The sustained
-240 FPS goal remains unmet; these measurements do not establish performance
-on every track or an unprofiled installation build.
+research/performance.txt records earlier optimization batches. Those runs use
+different scenes and settings. Use the headless Airport Terminal 3 workflow
+below for comparisons toward the current 360 Hz target.
 
 Interpolated presentation checks DXGI frame availability without waiting and
 uses nonblocking Present. A busy display queue leaves the game running until
@@ -1421,8 +1432,8 @@ cmake --preset windows -DB2_PROFILE_GENERATE=ON -DB2_PROFILE_USE=
 cmake --build --preset release
 
 Set LLVM_PROFILE_FILE to an absolute private filename containing %p before
-launching the game. Use a timed control script with benchmark 1/0 to collect
-normal-play branches without the detailed recorder. Starting either a frame
+launching the game. Use --benchmark-airport without --profile to collect
+game branches without the detailed recorder. Starting either a frame
 benchmark or F9 performance recording resets compiler counters, excluding
 startup/menu navigation. Exit normally within 30 seconds of that
 start. Compiler data is written on exit. This training executable is not an
@@ -1433,8 +1444,11 @@ llvm-profdata merge -o PATH/airport.profdata PATH/airport-PID.profraw
 cmake --preset windows -DB2_PROFILE_GENERATE=OFF -DB2_PROFILE_USE=PATH/airport.profdata
 cmake --build --preset release
 
-Use absolute paths. Keep profiles private/generated, and rerun the actual
-Airport benchmark and CPU/render diagnostics before accepting the result.
+Use absolute paths and keep profiles private. Changes to the generated code
+or inlined memory helpers can invalidate counts across the native functions.
+If Clang reports mismatched control flow, retrain with the current source and
+compiler. Give the merged file a new name so the build picks up the change.
+Rerun the Airport benchmark and CPU/render diagnostics before accepting it.
 The optimized executable has no profiling counters. To restore ordinary
 compilation, configure with both -DB2_PROFILE_GENERATE=OFF -DB2_PROFILE_USE=.
 
@@ -1443,7 +1457,38 @@ with -DB2_AVX2=ON only for an AVX2-capable CPU and operating system; that binary
 requires AVX2. Rebuild and check CPU, audio, rendering and actual game timings.
 Use -DB2_AVX2=OFF to restore the portable x64 target.
 
-Low-overhead game-frame benchmarking
+Headless Airport Terminal 3 benchmark
+
+Use the matching game disc and executable and an extracted Xbox Profile 1
+with Airport Terminal 3 selected as the default Single Race. Each run needs a
+new private output directory. Run one command at a time.
+
+& .\build\windows\Release\b2.exe --benchmark-airport data/local/default.xbe "PATH/game.iso" "PATH/Profile 1" build/checks/airport-timing
+& .\build\windows\Release\b2.exe --benchmark-airport data/local/default.xbe "PATH/game.iso" "PATH/Profile 1" build/checks/airport-profile --profile
+
+The command copies the profile into isolated storage under the output directory,
+uses a virtual controller for menu navigation and mixes audio to a dummy device.
+It renders the game offscreen without initializing SDL video, creating a window
+or swap chain, or presenting to a display. It uses 360 Hz, native 1x, widescreen
+16:9, interpolation off and V-sync off. Personal settings and saves stay separate.
+
+Timing starts 45 simulation ticks into the opening sweep after loading. It
+includes the grid sequence and stops two seconds after the player's driving
+camera takes over. The command checks the game mode and course and rejects
+incomplete runs. A 28-second deadline from startup leaves time for shutdown.
+
+Compare benchmark.json from runs without --profile. It contains original frame
+intervals, loading time, separate intro and chase rates, and frame budget misses.
+On Windows it also includes the process peak working set since startup. Loading
+time includes preparing the players' Clean HUD gauges before the first sweep.
+intro_intervals gives the index of the first interval after the camera change.
+For average FPS across runs, divide the total number of intervals by their
+total duration in seconds, using interval_ns from each timing file.
+These rates exclude display work. Use --profile separately to diagnose costs.
+It adds the F9 performance files in the same directory and marks the timing
+report detailed_recording. The first performance frame is a partial sample.
+
+Windowed control scripts
 
 Timed control scripts also accept benchmark 1 and benchmark 0. These record one
 existing SDL timestamp at each original game flip. The buffer holds 30,001

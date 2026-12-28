@@ -11,6 +11,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <tuple>
 
@@ -55,12 +56,14 @@ struct Gpu::Impl {
     VertexConstants constants{};
     ProgramVertex current{};
     std::uint32_t program_load=0,constant_load=0,primitive=0,target=0,overlay_target=0,array_first=0,array_count=0;
-    std::vector<std::uint32_t> indices,inline_words;
+    std::array<std::uint32_t,32768> indices;
+    unsigned index_count=0;
+    std::vector<std::uint32_t> inline_words;
     struct Draw {
         RenderState state;VertexConstants constants;ProgramView view;ProgramVertex current;
         Renderer::PreparedState bindings;
         std::array<VertexStream,16> streams{};
-        std::uint32_t layout=0,count=0,stream_count=0,constant_program=0;
+        std::uint32_t layout=0,count=0,stream_count=0;
         std::vector<std::uint32_t> indices;
         std::vector<std::uint32_t> packed;
     };
@@ -71,11 +74,18 @@ struct Gpu::Impl {
     struct Surface {std::uint32_t identifier,width,height;std::uint64_t revision=0;bool color_cleared=false;};
     Surface* active_surface=nullptr;
     std::uint64_t surface_revision=0;
-    std::map<std::array<std::uint32_t,4>,Surface> targets;
+    using TargetKey=std::array<std::uint32_t,4>;
+    std::map<TargetKey,Surface> targets;
+    TargetKey active_key{};
+    using TextureKey=std::array<std::uint32_t,4>;
     struct Texture {std::uint32_t identifier;std::uint64_t size,captured=0;bool ui_art=false;};
-    std::map<std::array<std::uint32_t,5>,Texture> textures;
+    std::map<TextureKey,Texture> textures;
+    // Recent non-cube bindings. Handles stay valid across surface writes,
+    // but changing storage or introducing a surface alias changes resolution.
+    struct Binding {TextureKey key;std::uint32_t identifier;};
+    std::array<Binding,256> bindings{};
     struct Cubemap {std::uint32_t identifier;std::array<std::uint64_t,6> revisions;std::uint64_t size;};
-    std::map<std::array<std::uint32_t,5>,Cubemap> cubemaps;
+    std::map<TextureKey,Cubemap> cubemaps;
     struct Fence {
         enum class Kind {semaphore,count,report};
         ComPtr<ID3D11Query> query,occlusion;
@@ -104,7 +114,7 @@ struct Gpu::Impl {
     bool capture_truncated=false,capture_automated=false;
     Impl(Renderer& r,Memory& m,Gpu& o,std::uint32_t base):renderer(r),memory(m),owner(o),semaphore_base(base) {
         for(auto& attribute:current.attributes) attribute={0,0,0,1};
-        current.attributes[3]={1,1,1,1};draws.resize(256);indices.reserve(32768);inline_words.reserve(4096);
+        current.attributes[3]={1,1,1,1};draws.resize(256);inline_words.reserve(4096);
         const D3D11_QUERY_DESC description{D3D11_QUERY_EVENT,0};
         const D3D11_QUERY_DESC occlusion{D3D11_QUERY_OCCLUSION,0};
         for(auto& fence:fences) {
@@ -117,6 +127,8 @@ struct Gpu::Impl {
     std::uint32_t reg(unsigned method) const {return registers[0][method/4];}
     void flush() {
         if(!draw_count) return;
+        std::optional<PerfScope> timing;
+        if(profile) timing.emplace(profile,PerfPhase::gpu_commands,unsigned(PerfGpuCommand::flush));
         const Renderer::Visibility visibility{this,[](void* context,bool original) {
             auto& gpu=*static_cast<Impl*>(context);
             if(!original) gpu.finish_visibility();
@@ -149,6 +161,7 @@ struct Gpu::Impl {
         // Submit borrowed vertex RAM and texture references before their storage
         // changes. Already submitted D3D11 work retains its resources.
         flush();
+        bindings={};
         const auto overlaps=[&](std::uint32_t base,std::uint64_t bytes) {
             base&=0x0FFFFFFF;return base<end && address<std::uint64_t(base)+bytes;
         };
@@ -196,7 +209,10 @@ struct Gpu::Impl {
         const bool complete_clear=(clear_flags&0xF0)==0xF0 && !(clear_h&0xFFFF) && !(clear_v&0xFFFF) &&
             (clear_h>>16)+1>=width && (clear_v>>16)+1>=height;
         const std::array key{reg(0x210),reg(0x214),format,reg(0x20C)};
+        if(!clear_flags && target && active_surface && key==active_key &&
+           width<=active_surface->width && height<=active_surface->height) return false;
         auto found=targets.find(key);
+        if(found==targets.end() || width>found->second.width || height>found->second.height) bindings={};
         if(found==targets.end() && !key[1]) {
             // A uniform full-allocation clear has the same bytes in pitched and
             // Morton order. Migrate that storage instead of creating a second,
@@ -224,7 +240,7 @@ struct Gpu::Impl {
             renderer.grow_target(surface.identifier,w,h);surface.width=w;surface.height=h;surface.color_cleared=false;
         }
         if(target!=found->second.identifier) {flush();target=found->second.identifier;renderer.set_target(target);}
-        active_surface=&found->second;
+        active_surface=&found->second;active_key=key;
         return complete_clear && (clear_h>>16)+1>=active_surface->width && (clear_v>>16)+1>=active_surface->height;
     }
     std::uint32_t texture(unsigned stage,ProgramView& view) {
@@ -240,8 +256,12 @@ struct Gpu::Impl {
         const auto address=reg(method)&0x0FFFFFFF;
         // Swizzled dimensions/pitch come entirely from format. The supported
         // formats never use a palette; leftover registers must not make aliases.
-        const std::array key{address,format,linear?image:0U,linear?pitch:0U,0U};
+        const TextureKey key{address,format,linear?image:0U,linear?pitch:0U};
         if(linear) view.texture_scales[stage]={1.0f/width,1.0f/height,1.0f/depth,1};
+        auto& binding=bindings[((address>>7)^(address>>15)^(address>>23))%bindings.size()];
+        // Captures need to emit each texture's bytes. Cubemaps must check
+        // individual face revisions even when their descriptor is unchanged.
+        if(!cube && binding.key==key && capture_directory.empty()) return binding.identifier;
         // Sampling a GPU-produced surface must see its current GPU contents,
         // rather than the original RAM allocation used for ordinary textures.
         const auto surface_at=[&](std::uint32_t offset)->Surface* {
@@ -253,7 +273,9 @@ struct Gpu::Impl {
             }
             return nullptr;
         };
-        if(!cube && depth==1 && mips==1) if(const auto surface=surface_at(address)) return surface->identifier;
+        if(!cube && depth==1 && mips==1) if(const auto surface=surface_at(address)) {
+            binding={key,surface->identifier};return surface->identifier;
+        }
         unsigned bpp=0,block=0;
         switch(code) {case 5:bpp=2;break;case 6:case 7:case 0x12:case 0x1E:bpp=4;break;
             case 0xC:block=8;break;case 0xE:case 0xF:block=16;break;
@@ -309,9 +331,12 @@ struct Gpu::Impl {
                     json(texture_id({width,height,static_cast<TextureFormat>(code),bytes,mips,linear?pitch:0,cube,depth})));
             }
         }
+        if(!cube) binding={key,found->second.identifier};
         return found->second.identifier;
     }
     RenderState state(ProgramView& view) {
+        std::optional<PerfScope> timing;
+        if(profile) timing.emplace(profile,PerfPhase::gpu_commands,unsigned(PerfGpuCommand::state));
         RenderState s;
         s.coverage=coverage;
         const auto horizontal=reg(0x200),vertical=reg(0x204);
@@ -360,6 +385,8 @@ struct Gpu::Impl {
         return s;
     }
     void draw(std::uint32_t first,std::uint32_t count,std::span<const std::uint32_t> elements={},bool inlined=false) {
+        std::optional<PerfScope> timing;
+        if(profile) timing.emplace(profile,PerfPhase::gpu_commands,unsigned(PerfGpuCommand::draw));
         if(!primitive || !count || count>32768 || first>0xFFFFFF-count) throw std::runtime_error("Invalid NV097 draw range");
         select_target();
         ProgramView view{};
@@ -386,9 +413,9 @@ struct Gpu::Impl {
             if(!fixed_program || fixed!=prepared_fixed) {fixed_program=renderer.prepare_fixed(fixed);prepared_fixed=fixed;}
             shader=fixed_program;
         } else throw std::runtime_error("Unsupported NV097 transform mode");
-        renderer.snapshot_constants(shader,constants,draw.constants,draw.constant_program);
+        renderer.snapshot_constants(shader,constants,draw.constants);
         VertexLayout layout{};
-        std::array<std::uint32_t,16> bases{},strides{};
+        std::array<std::uint32_t,16> bases{},strides{},ends{};
         unsigned inline_stride=0;
         for(unsigned attribute=0;attribute<16;++attribute) {
             const auto format=reg(0x1760+attribute*4),stride=format>>8,type=format&255;
@@ -401,6 +428,7 @@ struct Gpu::Impl {
             for(;stream<draw.stream_count;++stream) if(strides[stream]==stride && address>=bases[stream] && address-bases[stream]+bytes<=stride) break;
             if(stream==draw.stream_count) {bases[stream]=address;strides[stream]=stride;++draw.stream_count;}
             layout[attribute]={stream,address-bases[stream],type};
+            ends[stream]=std::max(ends[stream],layout[attribute].offset+bytes);
         }
         if(inlined) {
             if(!inline_stride || inline_words.size()*4!=std::size_t(count)*inline_stride)
@@ -409,9 +437,7 @@ struct Gpu::Impl {
             draw.streams[0]={std::as_bytes(std::span(draw.packed)),inline_stride};
         }
         for(unsigned stream=0;!inlined && stream<draw.stream_count;++stream) {
-            unsigned final_bytes=0;
-            for(const auto& attribute:layout) if(attribute.stream==stream) final_bytes=std::max(final_bytes,attribute.offset+attribute_bytes(attribute.format));
-            const auto size=std::uint64_t(count-1)*strides[stream]+final_bytes;
+            const auto size=std::uint64_t(count-1)*strides[stream]+ends[stream];
             const auto address=std::uint64_t(bases[stream])+std::uint64_t(first)*strides[stream];
             if(address>UINT32_MAX || size>8*1024*1024) throw std::runtime_error("NV097 vertex stream exceeds its bound");
             draw.streams[stream]={Bytes(static_cast<const std::byte*>(memory.access(static_cast<std::uint32_t>(address),static_cast<std::size_t>(size))),static_cast<std::size_t>(size)),strides[stream]};
@@ -594,6 +620,12 @@ struct Gpu::Impl {
             }
         }
     }
+    // Each packet overwrites its full range. Claim space without first
+    // zero-filling the indices that the unpack loop is about to write.
+    std::uint32_t* append_indices(unsigned count) {
+        if(count>indices.size()-index_count) throw std::runtime_error("NV097 inline draw exceeds its bound");
+        auto* output=indices.data()+index_count;index_count+=count;return output;
+    }
     void method(unsigned subchannel,unsigned method,std::uint32_t data) {
         ++statistics.methods;
         if(method==0) {objects[subchannel]=data;return;}
@@ -613,11 +645,11 @@ struct Gpu::Impl {
             flush();finish_visibility();visibility_enabled=data!=0;
         } else if(method==0x17D0) visibility_report(data);
         else if(method==0x17FC) {
-            if(data) {if(primitive) throw std::runtime_error("Nested NV097 begin/end");primitive=data;indices.clear();inline_words.clear();}
+            if(data) {if(primitive) throw std::runtime_error("Nested NV097 begin/end");primitive=data;index_count=0;inline_words.clear();}
             else {
                 draw_arrays();
                 if(!inline_words.empty()) {
-                    if(!indices.empty()) throw std::runtime_error("NV097 inline arrays and elements are mixed");
+                    if(index_count) throw std::runtime_error("NV097 inline arrays and elements are mixed");
                     unsigned stride=0;
                     for(unsigned attribute=0;attribute<16;++attribute) {
                         const auto format=reg(0x1760+attribute*4)&255;
@@ -626,12 +658,15 @@ struct Gpu::Impl {
                     if(!stride || (inline_words.size()*4)%stride) throw std::runtime_error("Incomplete NV097 inline vertex");
                     draw(0,static_cast<std::uint32_t>(inline_words.size()*4/stride),{},true);
                 }
-                if(!indices.empty()) {const auto maximum=*std::ranges::max_element(indices);draw(0,maximum+1,indices);}
-                primitive=0;indices.clear();
+                if(index_count) {
+                    const auto elements=std::span(indices).first(index_count);
+                    draw(0,*std::ranges::max_element(elements)+1,elements);
+                }
+                primitive=0;index_count=0;
             }
         } else if(method==0x1810) queue_arrays(data&0xFFFFFF,(data>>24)+1);
-        else if(method==0x1800) {indices.push_back(data&0xFFFF);indices.push_back(data>>16);}
-        else if(method==0x1808) indices.push_back(data);
+        else if(method==0x1800) {auto* out=append_indices(2);out[0]=data&0xFFFF;out[1]=data>>16;}
+        else if(method==0x1808) *append_indices(1)=data;
         else if(method==0x1818) inline_words.push_back(data);
         else if(method>=0x1880 && method<=0x18FC) {
             const auto attribute=(method-0x1880)/8,lane=((method-0x1880)/4)%2;
@@ -707,7 +742,7 @@ struct Gpu::Impl {
             } else renderer.copy_to_main();
             target=0;active_surface=nullptr;++statistics.flips;++gpu_work;capture_flip();if(owner.flip) owner.flip();
         }
-        if(indices.size()>32768 || inline_words.size()>2*1024*1024) throw std::runtime_error("NV097 inline draw exceeds its bound");
+        if(inline_words.size()>2*1024*1024) throw std::runtime_error("NV097 inline draw exceeds its bound");
     }
 };
 Gpu::Gpu(Renderer& renderer,Memory& memory,std::uint32_t semaphore_base):impl_(std::make_unique<Impl>(renderer,memory,*this,semaphore_base)) {}
@@ -745,11 +780,9 @@ void Gpu::submit(std::uint32_t begin,std::uint32_t end,bool flush) {
             }
             if(repeated && (first==0x1800 || first==0x1808)) {
                 const auto elements=first==0x1800?count*2:count;
-                if(elements>32768-g.indices.size()) throw std::runtime_error("NV097 inline draw exceeds its bound");
-                const auto previous=g.indices.size();g.indices.resize(previous+elements);
-                if(first==0x1808) std::memcpy(g.indices.data()+previous,commands+(begin-start),count*4);
+                auto* output=g.append_indices(elements);
+                if(first==0x1808) std::memcpy(output,commands+(begin-start),count*4);
                 else {
-                    auto* output=g.indices.data()+previous;
                     for(unsigned i=0;i<count;++i) {
                         const auto pair=word_at(begin+i*4);
                         output[i*2]=pair&0xFFFF;output[i*2+1]=pair>>16;
@@ -792,8 +825,24 @@ void Gpu::begin_overlay() {
     g.flush();g.select_target();g.renderer.begin_overlay();g.overlay_target=g.target;++g.gpu_work;
 }
 void Gpu::restore_feedback() {auto& g=*impl_;g.flush();g.renderer.restore_feedback();}
+void Gpu::preload_ui(std::uint32_t address,std::uint32_t format) {
+    // Only resident single-level, two-dimensional BC3 atlases can be redrawn.
+    // Use the regular texture cache so replacement packs, captures, storage
+    // invalidation and live Clean HUD changes all retain their usual behavior.
+    if((format&4) || ((format>>4)&15)!=2 || ((format>>8)&255)!=unsigned(TextureFormat::dxt5) ||
+       ((format>>16)&15)!=1) return;
+    auto& g=*impl_;address&=0x0FFFFFFF;
+    const Impl::TextureKey key{address,format,0,0};
+    if(!address || g.textures.contains(key)) return;
+    const auto width=1U<<((format>>20)&15),height=1U<<((format>>24)&15);
+    const auto size=width*height;
+    const auto* bytes=static_cast<const std::byte*>(g.memory.try_access(address,size));
+    if(!bytes) return;
+    const TextureData source{width,height,TextureFormat::dxt5,{bytes,size}};
+    if(ui_art_candidate(source)) g.textures.emplace(key,Impl::Texture{g.renderer.upload(source),size,0,true});
+}
 void Gpu::clean_hud(bool enabled) {
-    auto& g=*impl_;g.flush();g.renderer.clean_hud(enabled);
+    auto& g=*impl_;g.flush();g.renderer.clean_hud(enabled);g.bindings={};
     // Only atlas candidates need new uploads. Keep world textures, rendered
     // surfaces and their feedback history in place.
     for(auto it=g.textures.begin();it!=g.textures.end();) {

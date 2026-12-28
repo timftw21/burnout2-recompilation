@@ -28,7 +28,10 @@ constexpr std::array phase_names{"guest code","kernel services","platform servic
 constexpr std::array metric_names{"draws","vertices","buffer_maps","buffer_bytes","texture_uploads","texture_upload_bytes","target_creations","target_copies","state_cache_misses","layout_cache_misses","sampler_cache_misses","program_creations","shader_compilations","submissions","packets","methods","fences","displayed_frames","generated_frames","audio_batches","audio_mix_ns","audio_batches_over_budget"};
 constexpr std::array gpu_wait_names{"unspecified","completion polling","completion queue capacity","requested semaphore value","GPU idle"};
 std::string_view gpu_wait_name(std::uint32_t id) {return id<gpu_wait_names.size()?gpu_wait_names[id]:"unknown";}
-constexpr unsigned frame_limit=4096,sample_limit=65536,resource_limit=128,cost_limit=2048;
+constexpr std::array gpu_command_names{"packets and other commands","draw setup and vertex streams","render state and textures","batch submission"};
+static_assert(gpu_command_names.size()==unsigned(PerfGpuCommand::flush)+1);
+// Include the initial partial frame and a full minute at 360 Hz.
+constexpr unsigned frame_limit=60*360+1,sample_limit=65536,resource_limit=128,cost_limit=2048;
 struct Frame {
     std::uint64_t id=0,time=0,interval=0;
     std::array<std::uint64_t,phase_names.size()> phases{};
@@ -61,56 +64,88 @@ struct Data {
     std::array<Resource,resource_limit> resources{};
     std::array<Cost,cost_limit> costs{};
 };
-static_assert(sizeof(Data)<4*1024*1024);
+static_assert(sizeof(Data)<10*1024*1024);
 std::uint64_t filetime(FILETIME value) {return (std::uint64_t(value.dwHighDateTime)<<32)|value.dwLowDateTime;}
 template<class T,std::size_t N> void write(std::ofstream& file,std::span<T,N> values) {file.write(reinterpret_cast<const char*>(values.data()),values.size_bytes());}
 template<class T,std::size_t N> void read(std::ifstream& file,std::span<T,N> values) {
     if(!file.read(reinterpret_cast<char*>(values.data()),values.size_bytes())) throw std::runtime_error("Truncated performance capture");
 }
 double milliseconds(std::uint64_t ns) {return ns/1000000.0;}
+std::uint64_t work_ns(const Frame& frame) {
+    const auto idle=frame.phases[unsigned(PerfPhase::pacing)]+frame.phases[unsigned(PerfPhase::scheduler)]+frame.phases[unsigned(PerfPhase::diagnostics)];
+    return frame.interval-idle;
+}
+std::string distribution(std::vector<double> values) {
+    std::ranges::sort(values);
+    const auto percentile=[&](double p){return values.empty()?0.0:values[std::min(values.size()-1,std::size_t(std::ceil(p*values.size()))-1)];};
+    return std::format("{{\"samples\":{},\"median_ms\":{:.6f},\"p95_ms\":{:.6f},\"p99_ms\":{:.6f},\"max_ms\":{:.6f}}}",values.size(),percentile(.5),percentile(.95),percentile(.99),percentile(1));
+}
 std::string summary(const Data& data) {
     const auto& h=data.header;std::vector<double> intervals,work,gpu;
+    std::vector<const Frame*> measured;
     std::array<std::uint64_t,phase_names.size()> phases{};PerfCounters counters{};
     const auto rate=h.interpolation?60U:h.refresh;
     const auto frame_budget=rate?1000.0/rate:0;
-    unsigned spikes=0,over_budget=0,diagnostic_frames=0,gpu_complete=0,gpu_partial=0;
+    unsigned spikes=0,over_budget=0,work_over=0,gpu_over=0,diagnostic_frames=0,gpu_complete=0,gpu_partial=0;
     for(const auto& frame:std::span(data.frames).first(h.frames)) {
         if(frame.gpu_status==1) ++gpu_complete;
         else if(frame.gpu_status==2) ++gpu_partial;
-        for(unsigned i=0;i<phases.size();++i) phases[i]+=frame.phases[i];
-        for(unsigned i=0;i<counters.size();++i) counters[i]+=frame.counters[i];
         if(frame.partial) continue;
         if(frame.phases[unsigned(PerfPhase::capture)]) {++diagnostic_frames;continue;}
+        measured.push_back(&frame);
+        for(unsigned i=0;i<phases.size();++i) phases[i]+=frame.phases[i];
+        for(unsigned i=0;i<counters.size();++i) counters[i]+=frame.counters[i];
         intervals.push_back(milliseconds(frame.interval));
         over_budget+=rate && milliseconds(frame.interval)>frame_budget;
-        const auto idle=frame.phases[unsigned(PerfPhase::pacing)]+frame.phases[unsigned(PerfPhase::scheduler)]+frame.phases[unsigned(PerfPhase::diagnostics)];
-        work.push_back(milliseconds(frame.interval>idle?frame.interval-idle:0));
+        work.push_back(milliseconds(work_ns(frame)));
+        work_over+=rate && work.back()>frame_budget;
         spikes+=frame.interval>20000000;
-        if(frame.gpu_status==1) gpu.push_back(milliseconds(frame.gpu[0]+frame.gpu[1]+frame.gpu[2]));
+        if(frame.gpu_status==1) {
+            gpu.push_back(milliseconds(frame.gpu[0]+frame.gpu[1]+frame.gpu[2]));
+            gpu_over+=rate && gpu.back()>frame_budget;
+        }
     }
-    const auto distribution=[](std::vector<double> values) {
-        std::ranges::sort(values);
-        const auto percentile=[&](double p){return values.empty()?0.0:values[std::min(values.size()-1,std::size_t(std::ceil(p*values.size()))-1)];};
-        return std::format("{{\"samples\":{},\"median_ms\":{:.6f},\"p95_ms\":{:.6f},\"p99_ms\":{:.6f},\"max_ms\":{:.6f}}}",values.size(),percentile(.5),percentile(.95),percentile(.99),percentile(1));
-    };
     std::ostringstream out;
     constexpr const char* platforms[]={"windows-x64","linux-x86_64","macos-x86_64","macos-arm64"};
     out<<std::format("{{\"capture_platform\":{},\"private_memory_kind\":{},",json(h.pad<std::size(platforms)?platforms[h.pad]:"unknown"),json(h.pad>=2?"physical_footprint":h.pad==1?"resident":"committed"));
     out<<std::format("\"format\":\"b2-performance-summary-v1\",\"cpu\":{},\"gpu\":{},\"build\":{},\"logical_processors\":{},\"refresh_rate\":{},\"resolution_scale\":{},\"interpolation\":{},\"vsync\":{},\"duration_ms\":{:.3f},\"recorder_bytes\":{},\"source_intervals\":{},\"work_wall_time\":{},\"measured_gpu_spans\":{},\"source_frame_budget_ms\":{},\"frames_over_budget\":{},\"frames_over_20_ms\":{},\"diagnostic_frames_excluded\":{},\"gpu_complete_frames\":{},\"gpu_partial_frames\":{},\"gpu_pending_frames\":{},\"limits\":{{\"frames_dropped\":{},\"samples_dropped\":{},\"costs_dropped\":{},\"resources_dropped\":{}}},\"phases\":[",
         json(h.cpu.data()),json(h.gpu.data()),json(h.build.data()),h.processors,h.refresh,h.scale,bool(h.interpolation),bool(h.vsync),milliseconds(h.duration),h.recorder_bytes,distribution(intervals),distribution(work),distribution(gpu),rate?std::format("{:.6f}",frame_budget):"null",over_budget,spikes,diagnostic_frames,gpu_complete,gpu_partial,h.frames-gpu_complete-gpu_partial,h.frames_dropped,h.samples_dropped,h.costs_dropped,h.resources_dropped);
-    for(unsigned i=0;i<phases.size();++i) {if(i) out<<',';out<<std::format("{{\"name\":{},\"wall_ms\":{:.6f}}}",json(phase_names[i]),milliseconds(phases[i]));}
+    for(unsigned i=0;i<phases.size();++i) {
+        std::vector<double> times;times.reserve(measured.size());
+        for(const auto* frame:measured) times.push_back(milliseconds(frame->phases[i]));
+        if(i) out<<',';
+        out<<std::format("{{\"name\":{},\"wall_ms\":{:.6f},\"per_frame\":{}}}",json(phase_names[i]),milliseconds(phases[i]),distribution(std::move(times)));
+    }
+    out<<std::format("],\"work_over_budget\":{},\"gpu_over_budget\":{},\"slowest_frames\":[",work_over,gpu_over);
+    // A usually expensive phase need not explain a spike. Find the largest
+    // increase over each phase's own mean, including pacing and waits.
+    std::ranges::sort(measured,[](auto a,auto b){return a->interval>b->interval;});
+    for(unsigned n=0;n<std::min<std::size_t>(10,measured.size());++n) {
+        const auto& frame=*measured[n];
+        double largest=0;unsigned phase=0;
+        for(unsigned i=0;i<phases.size();++i) {
+            const double extra=double(frame.phases[i])-double(phases[i])/measured.size();
+            if(extra>largest) {phase=i;largest=extra;}
+        }
+        if(n) out<<',';
+        out<<std::format("{{\"id\":{},\"time_ns\":{},\"interval_ms\":{:.6f},\"work_ms\":{:.6f},\"gpu_ms\":{},\"largest_phase_increase\":{},\"increase_ms\":{:.6f}}}",
+            frame.id,frame.time,milliseconds(frame.interval),milliseconds(work_ns(frame)),
+            frame.gpu_status==1?std::format("{:.6f}",milliseconds(frame.gpu[0]+frame.gpu[1]+frame.gpu[2])):"null",
+            largest?json(phase_names[phase]):"null",largest/1000000.0);
+    }
     out<<"],\"counters\":{";
     for(unsigned i=0;i<counters.size();++i) {if(i) out<<',';out<<json(metric_names[i])<<':'<<counters[i];}
     std::vector<Cost> costs;
     for(const auto& cost:data.costs) if(cost.used && cost.phase!=unsigned(PerfPhase::pacing) && cost.phase!=unsigned(PerfPhase::scheduler) && cost.phase!=unsigned(PerfPhase::diagnostics) && cost.phase!=unsigned(PerfPhase::capture)) costs.push_back(cost);
     std::ranges::sort(costs,[](const Cost& a,const Cost& b){return a.ns>b.ns;});
     out<<"},\"hot_operations\":[";
-    for(unsigned i=0;i<std::min<std::size_t>(32,costs.size());++i) {
+    for(unsigned i=0;i<costs.size();++i) {
         const auto& cost=costs[i];if(i) out<<',';
         std::string_view name;
         if(cost.phase==unsigned(PerfPhase::kernel)) name=kernel_name(cost.id);
         if(cost.phase==unsigned(PerfPhase::platform)) {const auto api=std::ranges::find(native_apis,cost.id,&NativeApi::address);if(api!=native_apis.end()) name=api->name;}
         if(cost.phase==unsigned(PerfPhase::gpu_wait)) name=gpu_wait_name(cost.id);
+        if(cost.phase==unsigned(PerfPhase::gpu_commands) && cost.id<gpu_command_names.size()) name=gpu_command_names[cost.id];
         out<<std::format("{{\"phase\":{},\"id\":{},\"name\":{},\"calls\":{},\"exclusive_wall_ms\":{:.6f}}}",json(phase_names[cost.phase]),json(hex32(cost.id)),json(name),cost.calls,milliseconds(cost.ns));
     }
     out<<"],\"gpu_wait_operations\":[";bool first_wait=true;
@@ -163,7 +198,10 @@ void reports(const Data& data,const std::filesystem::path& directory) {
     text<<"Work areas, largest first (exclusive main-thread wall time):\n";
     for(auto i:order) if(phases[i] && i!=unsigned(PerfPhase::pacing) && i!=unsigned(PerfPhase::scheduler) && i!=unsigned(PerfPhase::diagnostics) && i!=unsigned(PerfPhase::capture)) text<<std::format("  {}: {:.3f} ms\n",phase_names[i],milliseconds(phases[i]));
     text<<std::format("Waiting: frame pacing {:.3f} ms; scheduler/idle {:.3f} ms. Recorder sampling/collection: {:.3f} ms.\n",milliseconds(phases[unsigned(PerfPhase::pacing)]),milliseconds(phases[unsigned(PerfPhase::scheduler)]),milliseconds(phases[unsigned(PerfPhase::diagnostics)]));
-    text<<"GPU completion waits (including small operations omitted from the hot list):\n";
+    text<<"GPU command processing (exclusive wall time):\n";
+    for(const auto& cost:data.costs) if(cost.used && cost.phase==unsigned(PerfPhase::gpu_commands) && cost.id<gpu_command_names.size())
+        text<<std::format("  {}: {} calls, {:.3f} ms\n",gpu_command_names[cost.id],cost.calls,milliseconds(cost.ns));
+    text<<"GPU completion waits:\n";
     for(const auto& cost:data.costs) if(cost.used && cost.phase==unsigned(PerfPhase::gpu_wait))
         text<<std::format("  {}: {} calls, {:.3f} ms\n",gpu_wait_name(cost.id),cost.calls,milliseconds(cost.ns));
     file<<"{\"summary\":"<<report<<",\"phase_columns\":[";
@@ -175,6 +213,11 @@ void reports(const Data& data,const std::filesystem::path& directory) {
         file<<std::format("{{\"id\":{},\"time_ns\":{},\"interval_ns\":{},\"partial\":{},\"gpu_status\":{},\"gpu_spans\":{},\"gpu_dropped\":{},\"gpu_ns\":[{},{},{}],\"phase_ns\":[",f.id,f.time,f.interval,bool(f.partial),f.gpu_status,f.spans,f.dropped,f.gpu[0],f.gpu[1],f.gpu[2]);
         for(unsigned i=0;i<f.phases.size();++i) {if(i) file<<',';file<<f.phases[i];}
         file<<"],\"counters\":[";for(unsigned i=0;i<f.counters.size();++i) {if(i) file<<',';file<<f.counters[i];}file<<"]}";
+    }
+    file<<"],\"checkpoint_columns\":[\"time_ns\",\"guest_address\",\"thread\"],\"checkpoints\":[";
+    for(unsigned i=0;i<h.samples;++i) {
+        const auto& sample=data.samples[i];if(i) file<<',';
+        file<<std::format("[{},{},{}]",sample.time,json(hex32(sample.address)),sample.thread);
     }
     file<<"],\"resources\":[";
     for(unsigned i=0;i<h.resources;++i) {

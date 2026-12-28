@@ -18,6 +18,7 @@
 #include "platform/host.h"
 #ifdef _WIN32
 #include <commdlg.h>
+#include <Psapi.h>
 #elif defined(__linux__)
 #include <fontconfig/fontconfig.h>
 #include <dlfcn.h>
@@ -68,6 +69,23 @@ struct ControlScript {
             const auto at=milliseconds*1000000;if(!events.empty() && at<events.back().at) throw std::runtime_error("Controller events are out of order");
             events.push_back({at,diagnostic?(name=="performance"?-1:name=="benchmark"?-2:-3):axis!=SDL_GAMEPAD_AXIS_INVALID?int(axis):int(button),value,axis!=SDL_GAMEPAD_AXIS_INVALID});
         }
+        attach();
+    }
+    ControlScript() {
+        // Navigate the original menus with the benchmark profile's defaults.
+        const auto press=[&](unsigned ms,SDL_GamepadButton button) {
+            events.push_back({ms*1000000ULL,button,1,false});
+            events.push_back({(ms+110)*1000000ULL,button,0,false});
+        };
+        press(700,SDL_GAMEPAD_BUTTON_START);
+        for(unsigned ms=1200;ms<28000;ms+=300) press(ms,ms==2400?SDL_GAMEPAD_BUTTON_START:SDL_GAMEPAD_BUTTON_SOUTH);
+        attach();
+    }
+    void finish_navigation() {
+        // Keep the release of a held button. No input during the flyover.
+        events.resize(next+(next && events[next-1].value?1:0));
+    }
+    void attach() {
         SDL_VirtualJoystickDesc description{};SDL_INIT_INTERFACE(&description);
         description.type=SDL_JOYSTICK_TYPE_GAMEPAD;description.naxes=SDL_GAMEPAD_AXIS_COUNT;description.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
         description.axis_mask=(1U<<SDL_GAMEPAD_AXIS_COUNT)-1;description.button_mask=(1U<<SDL_GAMEPAD_BUTTON_COUNT)-1;
@@ -446,6 +464,12 @@ float achievement_opacity(std::uint64_t elapsed) {
     const auto fraction=std::min({1.0f,float(elapsed)/250000000.0f,float(achievement_duration-elapsed)/350000000.0f});
     return fraction*fraction*(3-2*fraction);
 }
+struct AirportBenchmark {
+    std::filesystem::path output;
+    bool detailed=false,complete=false;
+    std::uint64_t loading=0,loaded=0,loaded_step=0,chase=0;
+    std::size_t intro_intervals=0;
+};
 struct App {
     static constexpr int minimum_width=640,minimum_height=480;
     SDL_Window* window=nullptr;
@@ -525,6 +549,21 @@ struct App {
     std::uint64_t published_at=0,first_source=0,last_source=0;
     std::uint64_t mouse_activity=0;
     bool cursor_hidden=false,focused=false;
+    AirportBenchmark* airport=nullptr;
+    explicit App(AirportBenchmark& benchmark):
+        settings(false),settings_path(benchmark.output/"settings.cfg"),storage_override(benchmark.output/"automation-user"),
+        airport(&benchmark) {
+        settings.refresh_rate=360;settings.aspect_ratio=1;settings.muted=true;settings.skip_intro=true;
+        if(!SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"dummy",SDL_HINT_OVERRIDE) ||
+           !SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1") ||
+           !SDL_Init(SDL_INIT_GAMEPAD|SDL_INIT_AUDIO)) throw std::runtime_error(SDL_GetError());
+        try {
+            if(SDL_WasInit(SDL_INIT_VIDEO)) throw std::runtime_error("Benchmark unexpectedly initialized video");
+            renderer=std::make_unique<Renderer>(640,480);
+            controls=std::make_unique<ControlScript>();
+            input=std::make_unique<Input>(false,false,controls->id);
+        } catch(...) {cleanup();throw;}
+    }
     App(bool hidden,bool warp,const std::filesystem::path& script={},const std::filesystem::path& preferences="data/local/settings.cfg"):
         settings(!hidden,preferences),settings_path(preferences) {
         presence_allowed=!hidden && script.empty();
@@ -773,14 +812,19 @@ struct App {
         auto counters=game?game->performance_counters():renderer->stats().counters;
         counters[unsigned(PerfMetric::displayed)]=frames;return counters;
     }
+    void sample_resources() {
+        if(!performance.resources_due()) return;
+        PerfScope overhead(&performance,PerfPhase::diagnostics);const auto r=renderer->resources();
+        performance.resources(r.local,r.budget,r.shared,r.gpu_valid,r.textures,r.targets,r.texture_bytes,r.target_bytes);
+    }
     void stop_performance() {
         if(!performance.active()) return;
-        const auto directory=std::filesystem::path("build/captures")/std::format("performance-{}",SDL_GetTicksNS());
+        const auto directory=airport?airport->output:std::filesystem::path("build/captures")/std::format("performance-{}",SDL_GetTicksNS());
         try {
             renderer->performance(nullptr);if(game) game->performance_recording(false);performance.stop();performance.save(directory);
             performance.reset();
             log_message("Performance saved: "+directory.string());
-        } catch(const std::exception& error) {performance.reset();log_message(error.what());}
+        } catch(const std::exception& error) {performance.reset();if(airport) throw;log_message(error.what());}
     }
     unsigned active_camera_fov() const {return script_fov.value_or(unsigned(settings.camera_fov));}
     void receive_script_output(const ScriptResult& output) {
@@ -821,7 +865,7 @@ struct App {
         return std::format("\"refresh_rate\":{},\"resolution_scale\":{},\"output_resolution_scale\":{},\"draw_distance\":{},\"widescreen\":{},\"aspect_ratio\":{},\"camera_fov_percent\":{},\"motion_blur\":{},\"vsync\":{},\"display_filter\":{}",
             settings.refresh_rate,active_scale,settings.resolution_scale,settings.draw_distance,active_widescreen,active_aspect_ratio,active_camera_fov(),active_motion_blur,settings.vsync,settings.display_filter);
     }
-    void stop_benchmark() {
+    void stop_benchmark(std::string_view target={}) {
         if(!benchmark_started) return;
         const auto duration=std::min<std::uint64_t>(SDL_GetTicksNS()-benchmark_started,30000000000ULL);benchmark_started=0;
         try {
@@ -832,16 +876,33 @@ struct App {
             const auto percentile=[&](double p) {return sorted[std::min(sorted.size()-1,std::size_t(std::ceil(p*sorted.size()))-1)]/1000000.0;};
             const auto elapsed=benchmark_frames.back()-benchmark_frames.front();
             if(!elapsed) throw std::runtime_error("Benchmark has no elapsed frame time");
-            const auto directory=std::filesystem::path("build/captures")/std::format("benchmark-{}",SDL_GetTicksNS());
+            const auto directory=airport?airport->output:std::filesystem::path("build/captures")/std::format("benchmark-{}",SDL_GetTicksNS());
             std::filesystem::create_directories(directory);
             std::ofstream out(directory/"benchmark.json");
-            out<<std::format("{{\"format\":\"b2-game-benchmark-v1\",\"cpu\":{},\"gpu\":{},\"build\":{},{} ,\"settings_unchanged\":{},\"duration_ms\":{:.6f},\"measured_ms\":{:.6f},\"frames\":{},\"fps\":{:.6f},\"median_ms\":{:.6f},\"p95_ms\":{:.6f},\"p99_ms\":{:.6f},\"max_ms\":{:.6f},\"frames_dropped\":{},\"detailed_recording\":false,\"interval_ns\":[",
-                json(benchmark_cpu),json(renderer->adapter()),json(benchmark_build),benchmark_properties,benchmark_properties==benchmark_settings(),duration/1000000.0,elapsed/1000000.0,intervals.size(),
-                intervals.size()*1000000000.0/elapsed,percentile(.5),percentile(.95),percentile(.99),percentile(1),benchmark_dropped);
+            out<<std::format("{{\"format\":\"b2-game-benchmark-v1\",\"cpu\":{},\"gpu\":{},\"build\":{},{},\"settings_unchanged\":{},\"duration_ms\":{:.6f},\"measured_ms\":{:.6f},\"frames\":{},\"fps\":{:.6f},\"median_ms\":{:.6f},\"p95_ms\":{:.6f},\"p99_ms\":{:.6f},\"max_ms\":{:.6f},\"frames_dropped\":{},\"detailed_recording\":{},",
+                json(benchmark_cpu),json(renderer->adapter()),json(benchmark_build),benchmark_properties,benchmark_properties==benchmark_settings(),(airport?elapsed:duration)/1000000.0,elapsed/1000000.0,intervals.size(),
+                intervals.size()*1000000000.0/elapsed,percentile(.5),percentile(.95),percentile(.99),percentile(1),benchmark_dropped,airport && airport->detailed);
+            if(airport) {
+                const auto intro=airport->intro_intervals,chase=intervals.size()-intro;
+                const auto intro_ns=airport->chase-benchmark_frames.front(),chase_ns=benchmark_frames.back()-airport->chase;
+#ifdef _WIN32
+                PROCESS_MEMORY_COUNTERS memory{};
+                if(GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory)))
+                    out<<"\"process_peak_working_set_bytes\":"<<memory.PeakWorkingSetSize<<',';
+#endif
+                out<<std::format("\"headless\":true,\"track\":\"Airport Terminal 3\",\"target_sha256\":{},\"interpolation\":false,\"clean_hud\":{},\"presented_frames\":{},"
+                    "\"loading_ms\":{:.3f},\"start_from_first_flip_ms\":{:.3f},\"intro_intervals\":{},\"intro_ms\":{:.3f},\"intro_fps\":{:.3f},"
+                    "\"chase_intervals\":{},\"chase_ms\":{:.3f},\"chase_fps\":{:.3f},\"frame_budget_ms\":{:.6f},\"frames_over_budget\":{},\"frames_over_20_ms\":{},",
+                    json(target),settings.clean_hud,frames,(airport->loaded-airport->loading)/1e6,(benchmark_frames.front()-first_source)/1e6,
+                    intro,intro_ns/1e6,intro*1e9/intro_ns,chase,chase_ns/1e6,chase*1e9/chase_ns,1000.0/settings.refresh_rate,
+                    std::ranges::count_if(intervals,[&](auto ns){return ns>1000000000ULL/settings.refresh_rate;}),
+                    std::ranges::count_if(intervals,[](auto ns){return ns>20000000;}));
+            }
+            out<<"\"interval_ns\":[";
             for(std::size_t i=0;i<intervals.size();++i) {if(i) out<<',';out<<intervals[i];}
             out<<"]}\n";out.close();if(!out) throw std::runtime_error("Cannot save frame benchmark");
             log_message("Benchmark saved: "+directory.string());
-        } catch(const std::exception& error) {log_message(error.what());}
+        } catch(const std::exception& error) {if(airport) throw;log_message(error.what());}
     }
     void start_benchmark() {
         if(!playing || benchmark_started) return;
@@ -852,9 +913,7 @@ struct App {
         benchmark_cpu=cpu_name();benchmark_build=build_description();
         benchmark_properties=benchmark_settings();benchmark_started=SDL_GetTicksNS();
     }
-    void toggle_performance() {
-        if(performance.active()) {stop_performance();return;}if(!playing) return;
-        stop_benchmark();
+    void start_performance() {
         try {
 #if defined(__LLVM_INSTR_PROFILE_GENERATE)
             // Train native compilation on the selected recording, excluding
@@ -864,7 +923,11 @@ struct App {
             renderer->performance(&performance);if(game) game->performance_recording(true);
             performance.start(renderer->adapter(),settings.refresh_rate,active_scale,settings.vsync,performance_counters());
             log_message("Recording performance. F9 saves; recording stops after 60 seconds.");
-        } catch(const std::exception& error) {renderer->performance(nullptr);if(game) game->performance_recording(false);performance.reset();log_message(error.what());}
+        } catch(const std::exception& error) {renderer->performance(nullptr);if(game) game->performance_recording(false);performance.reset();if(airport) throw;log_message(error.what());}
+    }
+    void toggle_performance() {
+        if(performance.active()) {stop_performance();return;}if(!playing) return;
+        stop_benchmark();start_performance();
     }
     void capture_frame() {
         if(!pending_window_capture.empty()) return;
@@ -961,6 +1024,13 @@ struct App {
     }
     bool poll() {
         SDL_Event event;
+        if(airport) {
+            if(SDL_GetTicksNS()>=stop_at) running=false;
+            while(SDL_PollEvent(&event)) input->event(event);
+            controls->advance();input->update();
+            if(performance.active()) sample_resources();
+            return running && !input->quit_requested;
+        }
         while(SDL_PollEvent(&event)) this->event(event);
         update_cursor();
         if(texture_pack_selection && texture_pack_selection->finished.load(std::memory_order_acquire)) {
@@ -1046,10 +1116,7 @@ struct App {
         input->capture_keyboard(show_settings);input->update();update_controller_binding();
         discord.update(presence_allowed && settings.discord_presence,game);
         if(performance.active()) {
-            if(performance.resources_due()) {
-                PerfScope overhead(&performance,PerfPhase::diagnostics);const auto r=renderer->resources();
-                performance.resources(r.local,r.budget,r.shared,r.gpu_valid,r.textures,r.targets,r.texture_bytes,r.target_bytes);
-            }
+            sample_resources();
             if(performance.expired()) stop_performance();
         }
         if(benchmark_started && SDL_GetTicksNS()-benchmark_started>=30000000000ULL) stop_benchmark();
@@ -1746,6 +1813,30 @@ struct App {
             if(renderer->present(settings.vsync,wait)) frame_presented();
         }
     }
+    void airport_flip(std::uint64_t& now) {
+        auto& run=*airport;
+        const auto v=game->race_view();
+        if(!run.loading && !v.mode) return;
+        if(v.mode!=1 || v.course!=2) throw std::runtime_error("Benchmark requires a Single Race save with Airport Terminal 3 selected");
+        if(!run.loading) {
+            if(!v.loading) return;
+            controls->finish_navigation();run.loading=now;
+        } else if(!run.loaded) {
+            if(!v.loading) {run.loaded=now;run.loaded_step=v.step;}
+        } else if(!benchmark_started) {
+            // The first camera sweep is visible 45 simulation ticks after
+            // loading ends. This offset is independent of rendering speed.
+            if(v.chase) throw std::runtime_error("Airport Terminal 3 intro was skipped");
+            if(v.step<run.loaded_step+45 || v.loading) return;
+            start_benchmark();
+            if(run.detailed) start_performance();
+            benchmark_started=now=SDL_GetTicksNS();
+        } else if(!run.chase && v.chase) {
+            run.chase=now;run.intro_intervals=benchmark_frames.size();
+        } else if(run.chase && now-run.chase>=2000000000ULL && v.chase) {
+            run.complete=true;running=false;
+        }
+    }
     void game_flip() {
         const bool fast_loading=game && game->fast_loading();
         auto now=SDL_GetTicksNS();source_pacer.due(settings.refresh_rate,now);
@@ -1756,6 +1847,7 @@ struct App {
             now=SDL_GetTicksNS();
         }
         if(!running || launch) return;
+        if(airport) airport_flip(now);
         published_at=now;
         if(performance.active()) performance.source_frame(renderer->stats().published_frames+1,performance_counters());
         if(benchmark_started) {
@@ -1767,6 +1859,7 @@ struct App {
         game_rate.sample(now);
         if(!first_source) first_source=now;last_source=now;
         if(controls && !controls->started) controls->started=now;
+        if(airport) return;
         if(fast_loading) {
             // Keep input/settings responsive, but never stall asset loading on
             // the display queue. The first gameplay flip resumes normal pacing.
@@ -1856,7 +1949,7 @@ struct App {
         host.mods_root=mods_root;host.enabled_mods=settings.enabled_mods;
         host.loop_track=settings.loop_track;
         host.music_loop_changed=[this](bool enabled) {settings.loop_track=enabled;settings_dirty=true;save_settings();};
-        host.achievements=&achievements;
+        if(!airport) host.achievements=&achievements;
         host.script_output=[this](const ScriptResult& output) {receive_script_output(output);};
         host.performance=&performance;
         host.trace_io=trace_io;
@@ -1865,9 +1958,25 @@ struct App {
         xbox.output_gain(settings.output_gain(focused));
         script_fov.reset();script_messages.clear();script_message_index=0;script_message_started=0;
         receive_script_output(xbox.startup_scripts());
-        struct Session {App& app;~Session(){app.stop_benchmark();app.stop_performance();app.game=nullptr;app.playing=false;app.show_settings=true;app.published_at=0;app.script_fov.reset();app.script_messages.clear();}} session{*this};
+        struct Session {
+            App& app;
+            ~Session() {
+                if(!app.airport) {app.stop_benchmark();app.stop_performance();}
+                app.game=nullptr;app.playing=false;app.show_settings=true;app.published_at=0;
+                app.script_fov.reset();app.script_messages.clear();
+            }
+        } session{*this};
         game=&xbox;playing=true;show_settings=false;cancel_bindings();frames=first_frame=last_frame=published_at=first_source=last_source=0;pacer={};source_pacer={};display_rate={};game_rate={};memory_snapshot="[]";
         auto result=xbox.run(0);
+        if(airport) {
+            if(!airport->complete || result.boundary.find("Native window closed")==std::string::npos) {
+                if(SDL_GetTicksNS()>=stop_at) throw std::runtime_error("Airport benchmark timed out before two seconds of chase view");
+                throw std::runtime_error("Airport benchmark interrupted. "+result.boundary);
+            }
+            if(!result.audio_error.empty()) throw std::runtime_error(result.audio_error);
+            stop_performance();stop_benchmark(image.sha256);
+            return result;
+        }
         if(launch && running) {
             if(result.boundary.find("Native window closed")!=std::string::npos) result.boundary="Game restart requested";
             else if(!result.boundary.empty()) launch=false;
@@ -1916,6 +2025,17 @@ struct App {
         return report.str();
     }
 };
+}
+int benchmark_airport(const std::filesystem::path& xbe,const std::filesystem::path& disc,
+                      const std::filesystem::path& profile,const std::filesystem::path& output,bool detailed) {
+    const auto deadline=SDL_GetTicksNS()+28000000000ULL;
+    if(!std::filesystem::create_directories(output)) throw std::runtime_error("Use a fresh benchmark output directory");
+    import_xbox_save(xbe,profile,output/"automation-user");
+    AirportBenchmark benchmark{output,detailed};
+    App app(benchmark);app.stop_at=deadline;
+    app.play(xbe,disc,{});
+    std::cout<<std::format("{{\"benchmark\":{},\"headless\":true,\"profile\":{}}}\n",json(path_text(output/"benchmark.json")),detailed);
+    return 0;
 }
 int run_app(const std::filesystem::path& xbe,const std::filesystem::path& disc,unsigned seconds,const std::filesystem::path& frame,
             const std::filesystem::path& controls,std::span<const MemorySlice> slices,bool trace_io,const std::filesystem::path& settings,std::span<const std::uint32_t> watch_semaphores) {

@@ -18,6 +18,7 @@ enum class PerfMetric : unsigned {
     audio_mix_ns, audio_overruns, count
 };
 enum class PerfGpuWait : std::uint32_t { poll=1, queue_space, semaphore, idle };
+enum class PerfGpuCommand : std::uint32_t { packets, draw, state, flush };
 using PerfCounters=std::array<std::uint64_t,unsigned(PerfMetric::count)>;
 std::uint64_t performance_clock() noexcept;
 class PerfScope;

@@ -17,6 +17,7 @@ public:
     void camera(Cpu&,std::uint32_t wrapper,unsigned controller=0);
     void camera_cut(Cpu&,std::uint32_t wrapper);
     std::optional<std::array<float,3>> camera_lens(std::uint32_t address) const;
+    bool chase_camera(std::uint32_t wrapper,std::uint64_t step) const;
     void begin(Cpu&,Memory&);
     void end(Cpu&,Memory&);
     void traffic(Cpu&,Memory&,std::uint32_t manager);

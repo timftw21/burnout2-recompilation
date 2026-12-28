@@ -10,4 +10,6 @@ int run_app(const std::filesystem::path& xbe={},const std::filesystem::path& dis
             const std::filesystem::path& frame={},const std::filesystem::path& controls={},std::span<const MemorySlice> memory={},bool trace_io=false,
             const std::filesystem::path& settings="data/local/settings.cfg",std::span<const std::uint32_t> watch_semaphores={});
 std::string check_window(const std::filesystem::path& image,bool warp);
+int benchmark_airport(const std::filesystem::path& xbe,const std::filesystem::path& disc,
+                      const std::filesystem::path& profile,const std::filesystem::path& output,bool detailed);
 }

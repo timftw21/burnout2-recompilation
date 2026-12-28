@@ -286,6 +286,8 @@ struct alignas(16) Constants {
 #endif
 };
 struct alignas(16) ProgramUniforms {
+    // Pack the referenced rows against the viewport so the whole shader
+    // payload is contiguous for both comparison and upload.
     VertexConstants constants;
     Float4 viewport,fog;
     std::array<Float4,4> texture_scales;
@@ -294,21 +296,17 @@ struct alignas(16) ProgramUniforms {
     std::array<std::array<std::uint32_t,4>,4> fixed_texgen{};
     std::array<std::uint32_t,4> fixed_matrices{};
     std::array<Float4,2> point_parameters{};
+    Bytes payload(unsigned count) const {
+        return std::as_bytes(std::span(this,1)).subspan((constants.size()-count)*sizeof(Float4));
+    }
 };
-bool same_uniforms(const ProgramUniforms& a,const ProgramUniforms& b,unsigned first,unsigned count,std::span<const std::uint8_t> rows={}) {
-    static_assert(offsetof(ProgramUniforms,viewport)==sizeof(VertexConstants));
-    if(rows.empty()) {if(count && std::memcmp(a.constants.data()+first,b.constants.data()+first,count*sizeof(Float4))) return false;}
-    else for(const auto row:rows) if(std::memcmp(&a.constants[row],&b.constants[row],sizeof(Float4))) return false;
-    return !std::memcmp(&a.viewport,&b.viewport,sizeof(ProgramUniforms)-sizeof(VertexConstants));
+static_assert(offsetof(ProgramUniforms,viewport)==sizeof(VertexConstants));
+bool same_uniforms(const ProgramUniforms& a,const ProgramUniforms& b,unsigned count) {
+    const auto bytes=a.payload(count);
+    return !std::memcmp(bytes.data(),b.payload(count).data(),bytes.size());
 }
 UINT uniform_bytes(unsigned count) {return count*sizeof(Float4)+sizeof(ProgramUniforms)-sizeof(VertexConstants);}
 UINT uniform_capacity(unsigned count) {return (uniform_bytes(count)+255)&~255U;}
-void write_uniforms(void* output,const ProgramUniforms& values,unsigned first,unsigned count,std::span<const std::uint8_t> rows={}) {
-    auto* bytes=static_cast<std::byte*>(output);const auto constants=count*sizeof(Float4);
-    if(rows.empty()) {if(count) std::memcpy(bytes,values.constants.data()+first,constants);}
-    else for(unsigned i=0;i<rows.size();++i) std::memcpy(bytes+i*sizeof(Float4),&values.constants[rows[i]],sizeof(Float4));
-    std::memcpy(bytes+constants,&values.viewport,sizeof(ProgramUniforms)-sizeof(VertexConstants));
-}
 Constants fragment_constants(const RenderState& state,std::uint32_t feedback_phase) {
     Constants values{};
     values.coverage={std::uint32_t(state.coverage),std::uint32_t(state.coverage>>32),feedback_phase,0};
@@ -689,11 +687,16 @@ struct Renderer::Impl {
         std::uint32_t input_mask=0;
         bool fixed=false,screen_space=false;
         FixedTransform fixed_key{};
-        std::uint32_t constant_first=0,constant_count=192;
         std::uint32_t upload_first=0,upload_count=192;
         std::array<std::uint8_t,192> upload_rows{};
         std::uint32_t packed_count=0;
         std::span<const std::uint8_t> rows() const {return {upload_rows.data(),packed_count};}
+        void pack(ProgramUniforms& uniforms,const VertexConstants& source) const {
+            auto* out=uniforms.constants.data()+uniforms.constants.size()-upload_count;
+            if(packed_count) {
+                for(auto row:rows()) *out++=source[row];
+            } else if(upload_count) std::memcpy(out,source.data()+upload_first,upload_count*sizeof(Float4));
+        }
     };
     std::vector<Program> programs;
     struct StreamLayout {
@@ -1075,7 +1078,7 @@ struct Renderer::Impl {
                       std::span<const VertexStream>,const ProgramVertex&,std::uint32_t,
                       std::span<const std::uint32_t>,const PreparedState*,const StreamBatchDraw* = nullptr);
     void stream_uniforms(ProgramUniforms&,const RenderState&,std::uint32_t,const VertexConstants&,const ProgramView&,
-                         std::span<const VertexStream>,std::uint32_t,bool same_program=false) const;
+                         std::span<const VertexStream>,std::uint32_t) const;
     FrameTarget make_target(std::uint32_t w,std::uint32_t h,SurfaceColor color_format=SurfaceColor::rgba8,SurfaceDepth depth_format=SurfaceDepth::z24s8) {
         extent(w,h);
         FrameTarget output{w,h,color_format,depth_format};
@@ -1715,7 +1718,7 @@ RenderResources Renderer::resources() const {
 
 std::uint32_t Renderer::upload(const TextureData& source) {
     auto& r = *impl_;
-    PerfScope timing(r.profile,PerfPhase::texture_upload);GpuSpan gpu(r.gpu_meter.get(),1);
+    PerfScope timing(r.profile,PerfPhase::texture_upload);
     if (r.recording) throw std::runtime_error("Upload textures before frame submission");
     if(!r.texture_packs.empty() && !source.cubemap && source.depth==1) {
         if(const auto found=r.texture_packs.find(texture_digest(source));found!=r.texture_packs.end()) {
@@ -1808,6 +1811,9 @@ std::uint32_t Renderer::upload(const TextureData& source) {
     desc.MiscFlags=texture.cubemap?D3D11_RESOURCE_MISC_TEXTURECUBE:0;
     desc.Usage = D3D11_USAGE_IMMUTABLE; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11ShaderResourceView> view;
+    // Keep CPU-side HUD rasterization and texture conversion outside the
+    // GPU timestamps. The enclosing wall-time scope includes both.
+    GpuSpan gpu(r.gpu_meter.get(),1);
     if(texture.depth>1) {
         D3D11_TEXTURE3D_DESC volume{};
         volume.Width=texture.width;volume.Height=texture.height;volume.Depth=texture.depth;
@@ -1903,6 +1909,7 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
         sampler.MinLOD=float(key[3])/256;sampler.MaxLOD=float(key[4])/256;
         ComPtr<ID3D11SamplerState> native;
         checked(r.device->CreateSamplerState(&sampler,&native),"Sampler state");
+        r.count(PerfMetric::sampler_misses);
         prepared.samplers_[i]=r.sampler_states.emplace(key,std::move(native)).first->second.Get();
         r.sampler_order[r.sampler_next]=key;r.sampler_next=(r.sampler_next+1)%r.sampler_order.size();
         r.prepared_sampler_keys[i]=key;r.prepared_samplers[i]=prepared.samplers_[i].Get();
@@ -1912,7 +1919,6 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
         if(!mode || mode==4 || mode==5) continue;
         const auto* texture=state.textures[i]<r.textures.size()?&r.textures[state.textures[i]]:nullptr;
         bind_stage_samplers(i,sampler_key(state,i,r.anisotropy,texture && texture->ui_art,texture?texture->pack_mips:0),prepare_sampler);
-        r.count(PerfMetric::sampler_misses);
     }
     const auto key = pipeline_key(state,r.samples>1);
     if(r.prepared_pipeline && !std::memcmp(&key,&r.prepared_pipeline_key,sizeof(key))) {
@@ -1980,7 +1986,7 @@ std::uint32_t Renderer::prepare_program(const VertexProgram& program,bool launch
     ShaderBinary metadata;
     const auto code=r.shader(launch?ShaderKind::launch:ShaderKind::vertex,&key,&metadata);
     Impl::Program prepared{key,launch};
-    prepared.input_mask=metadata.input_mask;prepared.constant_first=metadata.constant_first;prepared.constant_count=metadata.constant_count;
+    prepared.input_mask=metadata.input_mask;
     prepared.upload_first=metadata.constant_first;prepared.upload_count=metadata.constant_count;
     for(unsigned row=0;row<192;++row) if(metadata.constant_mask[row/64]&(std::uint64_t(1)<<(row%64))) {
         if(launch || row<metadata.constant_first || row>=metadata.constant_first+metadata.constant_count)
@@ -1990,7 +1996,6 @@ std::uint32_t Renderer::prepare_program(const VertexProgram& program,bool launch
     if(prepared.packed_count) prepared.upload_count=prepared.packed_count;
     const auto screen_programs=screen_vertex_programs();
     prepared.screen_space=!launch && std::ranges::find(screen_programs,key)!=screen_programs.end();
-    if(prepared.screen_space) {prepared.constant_count=prepared.constant_count?std::max(2U,prepared.constant_first+prepared.constant_count):2;prepared.constant_first=0;}
     if(launch) {
         checked(r.device->CreateComputeShader(code.data(),code.size(),nullptr,&prepared.compute),"Transform launch shader");
         if(!r.launch_constants) {
@@ -2033,17 +2038,21 @@ std::uint32_t Renderer::prepare_fixed(const FixedTransform& transform) {
     if(r.programs.size()>=1024) throw std::runtime_error("Vertex program cache limit reached");
     Impl::Program prepared{};prepared.fixed=true;prepared.fixed_key=transform;
     const auto metadata=shader_binary(ShaderKind(unsigned(ShaderKind::fixed0)+transform.skin));
-    prepared.input_mask=metadata.input_mask;prepared.constant_first=metadata.constant_first;prepared.constant_count=metadata.constant_count;
+    prepared.input_mask=metadata.input_mask;
     prepared.upload_first=metadata.constant_first;prepared.upload_count=metadata.constant_count;
     prepared.signature=r.fixed_signatures[transform.skin];prepared.vertex=r.fixed_vertices[transform.skin];prepared.layout=r.fixed_layouts[transform.skin];
     r.programs.push_back(std::move(prepared));r.count(PerfMetric::program_creations);return static_cast<std::uint32_t>(r.programs.size());
 }
-void Renderer::snapshot_constants(std::uint32_t program,const VertexConstants& source,VertexConstants& destination,std::uint32_t& previous) {
+void Renderer::snapshot_constants(std::uint32_t program,const VertexConstants& source,VertexConstants& destination) {
     auto& r=*impl_;
     if(!program || program>r.programs.size() || r.programs[program-1].launch) throw std::runtime_error("Snapshot requires a prepared draw program");
     const auto& used=r.programs[program-1];
-    if(previous!=program) {destination={};previous=program;}
-    if(used.constant_count) std::memcpy(destination.data()+used.constant_first,source.data()+used.constant_first,used.constant_count*sizeof(Float4));
+    // Keep guest row numbers until stream setup. CPU edge alignment reads
+    // rows 0 and 1 even if the screen shader itself does not reference them.
+    if(used.screen_space) {destination[0]=source[0];destination[1]=source[1];}
+    if(used.packed_count) {
+        for(auto row:used.rows()) destination[row]=source[row];
+    } else if(used.upload_count) std::memcpy(destination.data()+used.upload_first,source.data()+used.upload_first,used.upload_count*sizeof(Float4));
 }
 std::uint32_t Renderer::prepare_layout(std::uint32_t program,const VertexLayout& attributes) {
     auto& r=*impl_;
@@ -2198,8 +2207,9 @@ void Renderer::draw_program(const RenderState& state,std::uint32_t program,const
     std::array<Float4,4> positions{};
     if(vertices.size()==4 && r.programs[program-1].screen_space) for(unsigned i=0;i<4;++i) positions[i]=vertices[i].attributes[0];
     const auto edge_aligned=vertices.size()==4 && r.edge_aligned(r.programs[program-1],constants,positions);
-    ProgramUniforms uniforms{constants,r.program_viewport(view,edge_aligned),
+    ProgramUniforms uniforms{{},r.program_viewport(view,edge_aligned),
         {state.fog_parameters[0],state.fog_parameters[1],float(mode),state.fog_enable?(absolute?2.0f:1.0f):0.0f},view.texture_scales};
+    r.programs[program-1].pack(uniforms,constants);
     if(state.primitive==1 && state.point_scale) std::memcpy(uniforms.point_parameters.data(),state.point_parameters.data(),sizeof(uniforms.point_parameters));
     r.draw(state,std::as_bytes(vertices),vertices.size(),indices,&r.programs[program-1],&uniforms);
 }
@@ -2243,11 +2253,11 @@ void Renderer::draw_streams(std::span<const StreamDraw> draws) {
                 const auto program_id=r.stream_layouts[draw.layout-1].program;
                 const auto& program=r.programs[program_id-1];
                 const auto program_size=uniform_capacity(program.upload_count);
-                r.stream_uniforms(staged.uniforms,*draw.state,draw.layout,*draw.constants,*draw.view,draw.streams,draw.count,staged.program_id==program_id);
+                r.stream_uniforms(staged.uniforms,*draw.state,draw.layout,*draw.constants,*draw.view,draw.streams,draw.count);
                 staged.program_id=program_id;
                 staged.factor_changed=last==first || std::memcmp(&staged.factors,&r.stream_uploads[last-1].factors,sizeof(Constants));
                 staged.program_changed=last==first || staged.program_id!=r.stream_uploads[last-1].program_id ||
-                    !same_uniforms(staged.uniforms,r.stream_uploads[last-1].uniforms,program.constant_first,program.constant_count,program.rows());
+                    !same_uniforms(staged.uniforms,r.stream_uploads[last-1].uniforms,program.upload_count);
                 if((staged.factor_changed && factor_size>Impl::constant_capacity-factor_bytes) ||
                    (staged.program_changed && program_size>Impl::constant_capacity-program_bytes)) break;
                 staged.factor_offset=staged.factor_changed?factor_bytes:r.stream_uploads[last-1].factor_offset;
@@ -2282,9 +2292,10 @@ void Renderer::draw_streams(std::span<const StreamDraw> draws) {
                     auto& staged=r.stream_uploads[i];
                     if(staged.program_changed) {
                         const auto& program=r.programs[staged.program_id-1];
-                        const auto size=uniform_bytes(program.upload_count),capacity=uniform_capacity(program.upload_count);
-                        write_uniforms(programs+staged.program_offset,staged.uniforms,program.upload_first,program.upload_count,program.rows());
-                        if(capacity>size) std::memset(programs+staged.program_offset+size,0,capacity-size);
+                        const auto bytes=staged.uniforms.payload(program.upload_count);
+                        const auto capacity=uniform_capacity(program.upload_count);
+                        std::memcpy(programs+staged.program_offset,bytes.data(),bytes.size());
+                        if(capacity>bytes.size()) std::memset(programs+staged.program_offset+bytes.size(),0,capacity-bytes.size());
                     }
                     staged.program_offset+=program_base;
                 }
@@ -2334,7 +2345,7 @@ void Renderer::Impl::draw_streams(const RenderState& state,std::uint32_t layout,
 }
 void Renderer::Impl::stream_uniforms(ProgramUniforms& uniforms,const RenderState& state,std::uint32_t layout,
                                     const VertexConstants& constants,const ProgramView& view,
-                                    std::span<const VertexStream> streams,std::uint32_t count,bool same_program) const {
+                                    std::span<const VertexStream> streams,std::uint32_t count) const {
     auto& r=*this;
     if(!layout || layout>r.stream_layouts.size() || streams.size()>16) throw std::runtime_error("Native vertex streams were not prepared");
     if(!std::isfinite(view.depth_scale) || view.depth_scale<=0) throw std::runtime_error("Invalid vertex depth scale");
@@ -2355,8 +2366,7 @@ void Renderer::Impl::stream_uniforms(ProgramUniforms& uniforms,const RenderState
             edge_aligned=r.edge_aligned(program,constants,positions);
         }
     }
-    if(!same_program) uniforms.constants={};
-    if(program.constant_count) std::memcpy(uniforms.constants.data()+program.constant_first,constants.data()+program.constant_first,program.constant_count*sizeof(Float4));
+    program.pack(uniforms,constants);
     uniforms.viewport=r.program_viewport(view,edge_aligned);
     uniforms.fog={state.fog_parameters[0],state.fog_parameters[1],float(mode),state.fog_enable?(absolute?2.0f:1.0f):0.0f};
     uniforms.texture_scales=view.texture_scales;uniforms.fixed_flags={};uniforms.fixed_texgen={};uniforms.fixed_matrices={};
@@ -2397,23 +2407,19 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
         fill_indices(reinterpret_cast<std::byte*>(r.converted.data()),state.primitive,static_cast<UINT>(vertex_count),input_indices);
         indices=r.converted;
     }
-    const auto upload = [&](ID3D11Buffer* buffer,const void* data,std::size_t size,UINT& cursor,UINT& offset,const Program* packed=nullptr) {
+    const auto upload = [&](ID3D11Buffer* buffer,const void* data,std::size_t size,UINT& cursor,UINT& offset) {
         PerfScope timing(r.profile,PerfPhase::buffer_upload);
-        const auto write=[&](void* output) {
-            if(packed) write_uniforms(output,*static_cast<const ProgramUniforms*>(data),packed->upload_first,packed->upload_count,packed->rows());
-            else std::memcpy(output,data,size);
-        };
         if(r.constant_context) {
             const auto padded=(size+255)&~std::size_t(255);
             auto* output=r.append_buffer(buffer,constant_capacity,cursor,padded,offset,256);
-            write(output);if(padded>size) std::memset(output+size,0,padded-size);
+            std::memcpy(output,data,size);if(padded>size) std::memset(output+size,0,padded-size);
             r.context->Unmap(buffer,0);return;
         }
         offset=0;
         r.count(PerfMetric::buffer_maps);r.count(PerfMetric::buffer_bytes,size);
         D3D11_MAPPED_SUBRESOURCE mapped{};
         checked(r.context->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Buffer map");
-        write(mapped.pData); r.context->Unmap(buffer, 0);
+        std::memcpy(mapped.pData,data,size);r.context->Unmap(buffer,0);
     };
     std::optional<Constants> local_factors;
     const auto* constants=constant_batch?&constant_batch->factors:&local_factors.emplace(fragment_constants(state,r.feedback_phase(state)));
@@ -2492,8 +2498,10 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
             values=&fixed_values;
         }
         const auto id=static_cast<std::uint32_t>(program-r.programs.data())+1;
-        if(!r.program_valid || r.last_program_id!=id || !same_uniforms(r.last_program,*values,program->constant_first,program->constant_count,program->rows())) {
-            upload(r.program_constants.Get(),values,uniform_bytes(program->upload_count),r.program_cursor,r.program_offset,program);r.last_program=*values;r.program_valid=true;r.last_program_id=id;
+        if(!r.program_valid || r.last_program_id!=id || !same_uniforms(r.last_program,*values,program->upload_count)) {
+            const auto bytes=values->payload(program->upload_count);
+            upload(r.program_constants.Get(),bytes.data(),bytes.size(),r.program_cursor,r.program_offset);
+            r.last_program=*values;r.program_valid=true;r.last_program_id=id;
         }
     }
     const UINT stride = static_cast<UINT>(program?sizeof(ProgramVertex):sizeof(Vertex));

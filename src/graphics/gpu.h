@@ -18,6 +18,7 @@ public:
     void begin_overlay();
     void restore_feedback();
     void clean_hud(bool);
+    void preload_ui(std::uint32_t address,std::uint32_t format);
     void coverage(std::uint64_t); // Applies to subsequently submitted packets.
     bool busy();
     void wait();
