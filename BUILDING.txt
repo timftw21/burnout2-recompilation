@@ -1192,10 +1192,13 @@ requires a manual check on an HDR monitor; offline checks do not establish it.
 The output follows Microsoft's FP16/scRGB guidance:
 https://learn.microsoft.com/windows/win32/direct3darticles/high-dynamic-range
 Clean HUD, enabled by default in Enhancements / Miscellaneous, redraws the
-original A-Z/a-z lettering, digits, punctuation and symbols, including mathematical
-signs, copyright/trademark marks and font arrows, white menu arrows, rounded menu
-boxes, laurel wreaths, Xbox button icons,
-speedometers, tachometers and boost gauges. All 16 original dashboard variants
+original lettering, including accented letters and ligatures, digits, punctuation,
+mathematical signs, copyright/trademark marks and font arrows. It also redraws
+menu arrows and indicators, rounded menu boxes, laurel wreaths, Xbox button icons,
+speedometers, tachometers and boost gauges. The pause menu uses smooth corners
+for its translucent black panel (fe_parts3) and wide gray border (borderpt).
+Both corner textures together use 1,700 KiB including filtered levels.
+All 16 original dashboard variants
 retain their markings, redlines, needles and translucent backgrounds; boost
 keeps its original animated flames. Clean HUD also prevents faded-out Crash
 bonus numbers from reappearing when their opacity goes below zero.
@@ -1203,10 +1206,9 @@ Gauge numbers have complete, smooth black outlines, including stroke ends.
 The boost bars and flame mask follow the same inner edge as the redrawn frame.
 Turning it off restores the original textures and opacity behavior during play.
 Only matching atlas candidates are reuploaded when this setting changes.
-Exact source-atlas hashes select the
-traced outlines at upload; layout, colors and game-drawn shadows remain.
-Preparation uses cached rows and integer interpolation, with BC3 storage for the
-white font. Filtered copies down to the original atlas sizes keep both edges of
+Exact source-atlas hashes select the traced outlines at upload. The original
+layout and game-drawn shadows remain. The white font uses BC3 storage.
+Filtered copies down to the original atlas sizes keep both edges of
 text outlines smooth when reduced to screen size. Each Xbox button retains its
 own colors and highlights; START and BACK use the same shade. The five enhanced
 atlases for one dashboard, including filtered levels, total 37.1875 MiB. Each
