@@ -22,16 +22,17 @@ I'll try to respond in a timely manner. This is an independent fan project, unaf
 Yes, AI (Codex) assisted in the development of this project. No, this project was not blindly thrown together.
 If you're skeptical, I implore you to try the recompilation for yourself. I take quality control quite seriously!👀
 
-## What's new in 1.18.0
+## What's new in 1.19.0
 
-- **16:10 support.** Choose **Graphics → Aspect ratio → Widescreen (16:10)** for
-  displays such as the Steam Deck's 1280 × 800 screen. The camera and HUD adapt
-  in both single-player and split-screen. Existing aspect ratio settings are preserved.
-- **Faster builds from source.** A clean Windows Release build took 3 minutes
-  47 seconds, down from 12 minutes 18 seconds in a three-worker test on a
-  Ryzen 5 5600X. That's a 69% reduction in build time.
-- **Saves and controllers.** An interrupted settings save no longer blocks later
-  saves. The game also handles controllers that disconnect during setup.
+- **Performance.** Another round of optimizations speeds up memory access and
+  rendering during gameplay.
+- **Clean HUD.** Redrawn lettering, icons and gauges look closer to the originals.
+  The black panel and gray border in the pause menu now have smoother corners.
+- **Settings.** All nine pages fit in the sidebar at 640 × 480. Each page remembers
+  its scroll position, and you can click a switch or its label. During play,
+  **Return to game** is now the main button.
+- **Source organization.** Related code now lives together in folders such as
+  `src/graphics`, `src/audio` and `src/cpu`.
 
 Coming from a source build? See [Updating between releases](#updating-between-releases)
 to keep your saves. Your own USA or European Xbox XISO is required. Game files are not included.
@@ -78,8 +79,8 @@ support is still being tested.
 - Background music, menu sounds and in-game sound effects.
 - Creating, saving and loading profiles through the game's Load/Save menu.
 - Gamepad and keyboard input.
-- Saved settings for display, audio and controls, with refresh rates from 60 Hz
-  through **Unlimited**. High-refresh gameplay and menus keep normal game speed.
+- Saved settings for display, audio and controls, with frame rate limits from
+  60 FPS through **Unlimited**. Gameplay and menus keep normal speed at high frame rates.
 - Custom keyboard and controller bindings, and 1×–6× internal resolution.
 - Native 16:9, 16:10, 21:9 and 32:9 cameras with the HUD's original proportions
   and edge placement.
@@ -144,7 +145,7 @@ graphics driver.
 1. Download [Burnout2-x86_64.AppImage](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-x86_64.AppImage).
 2. Allow it to run: in your file manager open **Properties → Permissions** and
    enable **Allow executing file as program** (or run `chmod +x Burnout2-x86_64.AppImage`).
-3. Open it. In **Game files**, click **Browse** next to **Game disc image** and
+3. Open it. In **Game files**, click **Browse** next to **Disc image** and
    select your USA or European Xbox XISO. The game prepares its files automatically.
 4. Click **Start game**.
 
@@ -163,14 +164,14 @@ leave the compatibility-tool override off. Steam Deck support is experimental.
 You need macOS 15 Sequoia or newer and a Mac with a Metal 3 GPU.
 
 1. On an M-series Mac, download [Burnout2-macOS-AppleSilicon.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-AppleSilicon.dmg).
-   On an Intel Mac, [build 1.18.0 from source](BUILDING.txt) for the latest changes.
+   On an Intel Mac, [build 1.19.0 from source](BUILDING.txt) for the latest changes.
    The [1.16.0 Intel DMG](https://github.com/timftw21/burnout2-recompilation/releases/download/v1.16.0/Burnout2-macOS-Intel.dmg)
    is still available, but lacks the save fixes from 1.17.1 and later updates.
 2. Open it and drag **Burnout 2 Recompilation** to **Applications**.
 3. Open the app. The app is not notarized by Apple, so macOS blocks the first
    launch: open **System Settings → Privacy & Security**, click **Open Anyway**
    for Burnout 2 Recompilation and confirm.
-4. In **Game files**, click **Browse** next to **Game disc image**, select your
+4. In **Game files**, click **Browse** next to **Disc image**, select your
    USA or European Xbox XISO, then click **Start game**.
 
 Settings, saves, mods and logs are kept in
@@ -207,47 +208,51 @@ image once in **Game files** after copying.
 
 ### Game settings
 
-Click **Start game** to play; press **Esc** to open or close settings. Changes
-save automatically. Graphics, controls and enhancement changes apply during play.
-Mods and imported music use a game restart. Hover over options for details.
+Click **Start game** to play. Press **Esc** to open Settings during play, then
+press **Esc** again or click **Return to game** to continue. **Restart game**
+starts a new session. Changes save automatically. Hover over a control for details.
+**Restore defaults** resets preferences and bindings while keeping file locations,
+saves and achievement progress.
 
-- **Game files** — Select your disc image; the game extracts and verifies its
+- In **Game files**, select your disc image. The game extracts and verifies its
   executable automatically. Click **Import Xbox save…** and select the file named `Profile 1`,
   `Profile 2` or `Profile 3` in your extracted Xbox save folder. The importer
   checks the save and keeps its slot number if available. If that slot is taken,
   it uses another free slot. Open **Load/Save** in the game and choose the
   reported slot. If you imported during play, restart the game first.
-- **Restore defaults** — Click the button at the bottom of Settings to restore
-  the built-in preferences. Your selected file locations, saves and achievement
-  progress are preserved.
-- **General:** Set the refresh rate or **Unlimited**, show FPS, and enable
-  **Discord Rich Presence**. Presence is off by default and requires Discord desktop.
-- **Graphics:** Choose resolution, aspect ratio, camera FOV, V-sync and Windows HDR output.
+- In **General**, choose a **Frame rate limit** or **Unlimited**. Turn on
+  **Show frame rate** to see game and display FPS. **Discord Rich Presence**
+  is off by default and requires the Discord desktop app.
+- In **Audio**, adjust **Master volume** or enable **Mute when the window is inactive**.
+  To add songs, browse for a folder and click **Import music**. Importing during
+  play restarts the game. Choose your collection in **Music Selection**.
+  **Loop Track** is in Music Selection and **Pause → Options**.
+- In **Graphics**, choose the internal resolution, aspect ratio, field of view,
+  V-sync and Windows HDR output.
   Set **Display filter** to **CRT TV** for scanlines, an RGB grille and gentle
   screen curvature. Choose **Off** (the default) to restore the original picture.
-  Camera FOV uses percentages (50-150%). **100%** or **Reset** restores the
+  **Field of view** ranges from 50% to 150%. **100%** or **Reset** restores the
   original view. Camera zoom effects are preserved. Changes apply immediately.
-  Enable HDR in Windows first; hover over its controls for brightness guidance.
-- **Enhancements:** Set antialiasing, texture filtering, ambient occlusion and
-  draw distance. **Miscellaneous** contains Clean HUD, Fast load, Motion blur
-  and intro skipping. Higher quality and distance use more resources.
-- **Audio:** Set volume and muting, including **Mute on focus loss**. Browse for
-  songs, click **Import music**, then choose the collection in **Music Selection**.
-  **Loop Track** is in Music Selection and **Pause → Options**.
-- **Controls:** Select **Keyboard** or **Controller 1–4**, click a binding, then
+  Enable HDR in Windows first. Hover over its controls for brightness guidance.
+- In **Enhancements**, adjust draw distance, antialiasing, ambient occlusion and
+  texture filtering under **Image quality**. **Visual effects** contains **Clean HUD**
+  and **Motion blur**. **Startup and loading** contains **Skip intro splash screens**
+  and **Fast load**.
+- In **Controls**, select **Keyboard** or **Controller 1–4**, click a binding, then
   press the new control. Each player keeps separate mappings. Esc cancels capture.
-- **Achievements:** View progress, pause tracking or reset achievement progress.
-- **Mods:** For texture packs, extract the download, click **Install texture
-  pack...**, and select the folder containing `mod.cfg`. The pack is installed
-  and enabled automatically; start or restart the game to apply it. Use the
-  checkboxes to disable packs and the arrows to change priority. Lower enabled
-  packs/mods take priority; **Check mods** validates images and reports conflicts.
+- In **Achievements**, view progress, pause tracking or reset your achievements.
+- In **Mods**, click **Install texture pack...** and select the folder containing
+  `mod.cfg` from the extracted download. The pack is installed
+  and enabled automatically. Start or restart the game to apply it. Use the
+  **Enabled** switches to choose packs and the arrows to change their order.
+  When mods overlap, the lower enabled mod takes priority.
+  **Check mods** validates images and reports conflicts.
   Game file mods can still be added through **Open folder**, then **Refresh**.
   Sandboxed Lua scripts can set session FOV, display messages and react to
   supported gameplay events. Test Mod shows a confirmation at startup and your
   finishing position after a race. Executable patches and arbitrary game-memory
   access are unsupported. See [BUILDING.txt](BUILDING.txt).
-- **Diagnostics:** View logs, capture frames or record performance.
+- In **Diagnostics**, view recent activity, capture frames or record performance.
 
 Press **F9** to start or stop a performance recording. Reports are saved under
 `build/captures/performance-*` in the game's folder; include the whole folder
