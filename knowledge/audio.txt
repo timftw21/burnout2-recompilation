@@ -792,7 +792,7 @@ actual callback(context, packet_context, status), or signal the packet event.
 22C150/232635 convert frequency to 4096*log2(frequency/48000); 233229 clamps
 pitch to -32767..8191. Stream volume 22D4DE, pitch 22D48C, headroom 22D626,
 output buffer 22E694, mix bins 22E6E6, format 22EF6B; common voice mix-bin
-volumes use 22D3F0. Original entry prefixes are checked in src/native_api.h.
+volumes use 22D3F0. Original entry prefixes are checked in src/cpu/native_api.h.
 These APIs feed bounded native queues into the existing SDL/DSP mixer, keeping
 the original WMA software code compiled ahead of time. Physical-device emulation
 and substituted music files are not used. Zero-time FlushEx supports asynchronous

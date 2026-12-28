@@ -32,7 +32,7 @@ covered by the Pixabay Content License, not the project's source-code license.
 
 GTAO horizon integration / XeGTAO
 https://github.com/GameTechDev/XeGTAO
-Adapted normal projection and analytic horizon integration in src/ambient_occlusion.cpp.
+Adapted normal projection and analytic horizon integration in src/graphics/ambient_occlusion.cpp.
 Copyright (C) 2016-2021, Intel Corporation
 
 MIT License

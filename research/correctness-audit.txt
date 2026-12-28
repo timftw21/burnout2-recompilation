@@ -645,7 +645,7 @@ Findings
 --------
 
 1. Windows Setup can overwrite or claim the player's original disc image.
-   src/installer.cpp:330, uninstall at line 382. A first install accepts a
+   src/setup/installer.cpp:330, uninstall at line 382. A first install accepts a
    folder containing data/local/game.iso. If the player selects that very file
    and leaves the default Copy setting enabled, Setup reuses it and writes its
    path into the uninstall manifest. Uninstall removes each listed file.
@@ -659,7 +659,7 @@ Findings
    that Setup created or previously owned.
 
 2. Append-only writes can overwrite existing data on Linux and macOS.
-   src/host_posix.cpp:149 and 268, called from src/xbox.cpp:2686 and 3107.
+   src/platform/host_posix.cpp:149 and 268, called from src/xbox/xbox.cpp:2686 and 3107.
    FILE_APPEND_DATA opens an ordinary writable descriptor. The write uses
    the current or supplied offset. In a current-source Linux probe, opening a
    file containing ABC with append-only access and writing Z at offset zero
@@ -670,7 +670,7 @@ Findings
    https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants
 
 3. A failed first installation leaves a folder that Setup refuses to repair.
-   src/installer.cpp:346 and 277. Setup publishes the executable and libraries
+   src/setup/installer.cpp:346 and 277. Setup publishes the executable and libraries
    before the game files and ownership manifest. Holding a disposable
    data/local/default.xbe open during installation produced Windows error 5.
    The executable and libraries were present, and install-manifest.txt was
@@ -680,7 +680,7 @@ Findings
    file locks alone leaves the same failure possible during publication.
 
 4. Preparing game files can silently erase preferences.
-   src/installation.cpp:116. The migration checks the size of settings.cfg
+   src/setup/installation.cpp:116. The migration checks the size of settings.cfg
    and treats an unsuccessful read like an empty file. In an isolated Windows
    installation, the existing file permitted replacement and denied reading
    its contents. --prepare-game-files exited successfully. The output retained
@@ -690,7 +690,7 @@ Findings
    successfully before publishing any replacement.
 
 5. POSIX delete-on-close breaks file sharing and makes a name reusable early.
-   src/host_posix.cpp:141 and 181. In a Linux probe with two open handles,
+   src/platform/host_posix.cpp:141 and 181. In a Linux probe with two open handles,
    closing the delete-on-close handle unlinked the file while the reader was
    still open. Creating a new file with the same name then succeeded. The
    equivalent Windows control rejected creation with error 5. Linux also
@@ -700,7 +700,7 @@ Findings
    https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
 
 6. Save directory listings discard file timestamps on every host.
-   src/xbox.cpp:3144 and 3166. NtQueryDirectoryFile class 1 collects only the
+   src/xbox/xbox.cpp:3144 and 3166. NtQueryDirectoryFile class 1 collects only the
    name, size and directory bit. It clears the output and leaves the creation,
    access and write times at zero. For the same writable file, the handle
    query at line 2959 reads those times from the host. A caller enumerating
@@ -711,7 +711,7 @@ Findings
    https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.h#L315
 
 7. A successful read-only attribute change disappears from guest queries.
-   src/xbox.cpp:2935, 2964, 2983 and 3172. The set-information service at
+   src/xbox/xbox.cpp:2935, 2964, 2983 and 3172. The set-information service at
    line 3229 passes FileAttributes to the host. Both the basic/network-open
    handle queries and directory listings rebuild the flags from file versus
    directory and writable volume versus disc. They omit a writable-volume
@@ -722,7 +722,7 @@ Findings
    https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.h#L361
 
 8. The portable x87 implementation loses the denormal-operand status bit.
-   src/portable_floating.h:50 and 102. It maps SoftFloat's five exception
+   src/cpu/portable_floating.h:50 and 102. It maps SoftFloat's five exception
    flags and converts single/double inputs before recording their original
    representation. With the smallest positive single as input, native x87
    FLD returned status 0x3802 and the portable helper returned 0x3800.
@@ -735,7 +735,7 @@ Findings
    https://github.com/ucb-bar/berkeley-softfloat-3/blob/master/doc/SoftFloat.html
 
 9. Portable FNINIT erases the data shared by the x87 and MMX registers.
-   src/portable_floating.h:19 and 96. fp_reset clears the full saved register
+   src/cpu/portable_floating.h:19 and 96. fp_reset clears the full saved register
    image. The instruction resets the x87 environment and marks the registers
    empty while preserving the physical register contents. Loading MM0 with
    0x1122334455667788, executing FNINIT and storing MM0 returned that value
@@ -745,7 +745,7 @@ Findings
    https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf
 
 10. A programmed texture border is sampled as transparent black.
-    src/gpu.cpp:343, src/render.cpp:226 and 1856. Border address mode is
+    src/graphics/gpu.cpp:343, src/graphics/render.cpp:226 and 1856. Border address mode is
     supported, but the draw state omits NV097_SET_TEXTURE_BORDER_COLOR
     (0x1B24 plus 0x40 per stage). The sampler cache key omits it too, and
     D3D11 receives a zero-initialized BorderColor. Two otherwise identical
@@ -758,7 +758,7 @@ Findings
     https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_sampler_desc
 
 11. Wi-Fi can be reported to the title as a connected Ethernet cable.
-    src/host_posix.cpp:420 and 425. macOS accepts any running, non-loopback
+    src/platform/host_posix.cpp:420 and 425. macOS accepts any running, non-loopback
     link-layer interface and returns only the active bit, even for wired
     Ethernet with known speed. Linux accepts a physical device with Ethernet
     framing and carrier. Managed mac80211 Wi-Fi devices can meet all three
@@ -772,7 +772,7 @@ Findings
     https://github.com/torvalds/linux/blob/master/net/ethernet/eth.c
 
 12. Batch totals count replaced platform routines as translated CPU code.
-    src/batch.cpp:114, 207 and 296. A one-entry batch for D3DDevice_IsBusy
+    src/tool/batch.cpp:114, 207 and 296. A one-entry batch for D3DDevice_IsBusy
     at 0x00216870 reported one compiled, closed function and 13 compiled
     instructions. Its generated body calls native_platform. Across the release
     report, 72 such entries account for 2,213 decoded instructions within
@@ -782,7 +782,7 @@ Findings
     DESIGN.txt requires this distinction. It affects coverage reporting.
 
 13. The POSIX crash handler calls a formatter without a signal-safety guarantee.
-    src/diagnostics_posix.cpp:52. The fatal signal can interrupt libc, then
+    src/platform/diagnostics_posix.cpp:52. The fatal signal can interrupt libc, then
     call snprintf from the handler. Re-entering a libc operation in that
     state can prevent both log completion and the intended re-raise. The
     later write already uses an async-signal-safe primitive. Format the

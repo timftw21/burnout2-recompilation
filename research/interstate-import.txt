@@ -13,7 +13,7 @@ usa2.hit B83A650A7E32D263E0367FE975663B3496BC748B640373B083DF2243D4C27FAE
 usa2.dic 9D808ABB445AF4C3DC0C8B4D4A5BBDBEF2DD101C4A1C95FCAE7DB08C5AE1DC89
 usa21.sgd 2996B866F73E1E8717E43DCA4B12728B4618C940AD8586686B75CEE02A5C6B86
 
-Original-byte findings used by src/tracks.cpp:
+Original-byte findings used by src/game/tracks.cpp:
 - XBW has 59 sections, 1,077 meshes, 74 material names and 894 instances.
   Section records are 300 bytes. Direct and secondary mesh counts are at
   +118/+11C; their shared list is +124. Instances use +120/+128 and 88 bytes.

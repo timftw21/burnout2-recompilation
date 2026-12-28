@@ -47,7 +47,7 @@ The menus use the original global.dic fe_parts_xg 128x256 BC3 atlas, SHA-1
 8781ACD85F32C81754758FA8EEB9A06956A3DC3E. The three boxes occupy y=63..201;
 the two large white arrows and two small white arrows are adjacent.
 
-src/ui_art.cpp traces those silhouettes with lines and cubic curves in original
+src/graphics/ui_art.cpp traces those silhouettes with lines and cubic curves in original
 atlas coordinates. It rasterizes at 8x during upload; exact dimensions, format
 and hashes restrict replacement to those sources. Original UVs, placement,
 colors and game-drawn outlines/shadows remain. Other atlas contents retain their
