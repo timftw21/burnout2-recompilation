@@ -827,7 +827,7 @@ CpuChecks check_cpu_batch() {
 }
 unsigned check_game_timing(Memory& memory) {
     constexpr std::uint64_t frequency=733333333;
-    constexpr std::uint32_t timer=0x2600,ghost=0x8000,input=0x2900,stack=0x4000,buffer=0x6000,ghost_frames=0xA000;
+    constexpr std::uint32_t scene=0x2500,timer=0x2600,ghost=0x8000,input=0x2900,stack=0x4000,buffer=0x6000,ghost_frames=0xA000;
     constexpr std::uint32_t controller=0x2FFD68,returned=0xABCDEF00;
     unsigned cases=0;
     for(bool pal:{false,true}) for(unsigned rate:{30U,50U,60U,144U,360U,1000U,0U}) {
@@ -850,7 +850,7 @@ unsigned check_game_timing(Memory& memory) {
             return std::min<std::uint64_t>(10*frequency,std::uint64_t(std::int64_t(std::uint64_t(frame)*frequency/rate)+jitter[frame%8]));
         };
         memory.store<std::uint32_t>(0x352720,pal);
-        memory.store<std::uint32_t>(0x34AB5C,0x2500);memory.store<std::uint32_t>(0x2510,0);
+        memory.store(0x34AB5C,scene);memory.store<std::uint32_t>(scene+0x10,0);
         memory.store<std::uint32_t>(0x598190,0);memory.store<std::uint32_t>(0x598194,0);
         call(0xD7240);
         std::memset(memory.access(ghost,64),0,64);
@@ -881,12 +881,12 @@ unsigned check_game_timing(Memory& memory) {
         std::array<std::array<std::uint32_t,5>,600> recorded{};
         unsigned steps=0,expected_ticks=0;bool was_slow=false;
         const auto run=[&](const auto& update) {
-            cycles=0;timing={};title_timing(cpu,memory);
+            cycles=0;timing={};title_timing(cpu,memory,scene);
             for(unsigned frame=1;cycles<10*frequency;++frame) {
                 cycles=std::min(10*frequency,arrival(frame,cycles));
                 unsigned rendered=0,updates=0;
                 do {
-                    title_timing(cpu,memory);
+                    title_timing(cpu,memory,scene);
                     if(timing.update) {update();++updates;}
                     rendered+=timing.render;
                 } while(timing.pending);
@@ -907,7 +907,7 @@ unsigned check_game_timing(Memory& memory) {
             // active ghost's playback state across updates.
             call(0x7BE10,0x2800);
             require(memory.load<std::uint32_t>(0x2824)==ghost_intervals[slow],"Ghost sample interval changed with display rate");
-            memory.store<std::uint32_t>(0x2508,paused);call(0x7BB20,ghost);
+            memory.store<std::uint32_t>(scene+8,paused);call(0x7BB20,ghost);
             memory.store<std::uint32_t>(timer+0x18,!paused);call(0xD73B0);
             if(!paused) expected_ticks+=slow?1:4;
             const double ghost_progress=memory.load<std::uint32_t>(ghost+0x10)+std::bit_cast<float>(memory.load<std::uint32_t>(ghost+0x14));
@@ -946,11 +946,11 @@ unsigned check_game_timing(Memory& memory) {
         require(loading_steps==total && std::abs(fade_seconds-10)<0.00001,"Loading playback followed the display rate");
         require(std::abs(double(fade_units)-total*(pal?10:8))<=1,"Loading fade lost fractional colour steps at high refresh rates");
         // Time spent changing scenes/loading is not a backlog of racing steps.
-        cycles+=20*frequency;memory.store<std::uint32_t>(0x2510,1);title_timing(cpu,memory);
+        cycles+=20*frequency;memory.store<std::uint32_t>(scene+0x10,1);title_timing(cpu,memory,scene);
         require(timing.update && timing.render && !timing.pending,"Loading accumulated unwanted simulation steps");
         // A long host stall within a race must not fast-forward it.
         cycles+=20*frequency;unsigned stalled=0;
-        do {title_timing(cpu,memory);stalled+=timing.update;} while(timing.pending);
+        do {title_timing(cpu,memory,scene);stalled+=timing.update;} while(timing.pending);
         require(stalled==simulation_rate/4 && timing.render,"A host stall fast-forwarded the simulation");
         cycles+=20*frequency;title_loading(cpu,memory,false);
         require(timing.loading_steps==simulation_rate/4,"A host stall fast-forwarded the loading screen");

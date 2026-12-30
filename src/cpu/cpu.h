@@ -133,7 +133,7 @@ __declspec(noinline) void checkpoint(Cpu& cpu, std::uint32_t address);
 [[noreturn]] __declspec(noinline) void unbound_kernel(std::uint32_t ordinal,std::uint32_t address);
 void invoke_native(Cpu& cpu, Memory& memory, std::uint32_t address);
 void skip_title_intro(Cpu&,Memory&);
-void title_timing(Cpu&,Memory&);
+void title_timing(Cpu&,Memory&,std::uint32_t next_scene);
 bool title_hud_gauges(Memory&);
 void title_hud_widget(Cpu&,Memory&);
 // Horizontal outline copy offset of the text drawn by a corrected HUD node, widened where the correction no longer resolves.

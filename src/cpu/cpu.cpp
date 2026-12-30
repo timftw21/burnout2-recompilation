@@ -69,12 +69,15 @@ bool title_hud_gauges(Memory& memory) {
 static std::uint64_t due_steps(std::uint64_t elapsed,std::uint64_t frequency,unsigned rate) {
     return std::min<std::uint64_t>(elapsed/frequency,rate/4);
 }
-void title_timing(Cpu& cpu,Memory& memory) {
+void title_timing(Cpu& cpu,Memory& memory,std::uint32_t next_scene) {
     auto& timing=*cpu.game_timing;
     constexpr std::uint64_t frequency=733333333;
     const auto scene=memory.load<std::uint32_t>(0x34AB5C);
     const auto loading=scene?memory.load<std::uint32_t>(scene+0x10):0;
-    const bool changed=!timing.started || scene!=timing.scene || loading!=timing.loading;
+    // 1114E keeps the requested scene in EDI until 11080 switches scenes.
+    // The outgoing update may already have released its models and returned
+    // without a flip. Run the switch before allowing another draw-only frame.
+    const bool changed=!timing.started || next_scene!=scene || scene!=timing.scene || loading!=timing.loading;
     if(changed) title_presentation(cpu,memory,0);
     if(changed || !timing.pending) {
         const auto cycles=read_timestamp(cpu);

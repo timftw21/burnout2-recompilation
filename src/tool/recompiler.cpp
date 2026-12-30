@@ -655,8 +655,9 @@ public:
             if(hex_bytes(Bytes(instruction.bytes).first(ins.length))!="B970683D00")
                 throw std::runtime_error("Original main-loop boundary changed");
             dirty.insert(1);used.insert(1);
-            body << "    if(cpu.game_timing) {\n    b2::title_timing(cpu,memory);\n"
-                 << "    if(!cpu.game_timing->update) {ecx=ram.load<std::uint32_t>(0x34AB5CU);goto i_00011144;}\n    }\n";
+            const auto next_scene=read_reg(ZYDIS_REGISTER_EDI);
+            body << "    if(cpu.game_timing) {\n    b2::title_timing(cpu,memory," << next_scene << ");\n"
+                 << "    if(!cpu.game_timing->update) {ecx=" << next_scene << ";goto i_00011144;}\n    }\n";
         }
         for(const auto& gate:timing_gates) {
             if(gate.render && (instruction.address==gate.address || instruction.address==gate.target)) {
