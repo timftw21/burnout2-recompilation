@@ -241,9 +241,8 @@ std::string compile_effects(const std::filesystem::path& source,const std::files
         for(const auto& [pc,instruction]:instructions) if(instruction.flow!=Flow::next && instruction.flow!=Flow::ret &&
             !instructions.contains(instruction.target) && instruction.target!=end)
             throw std::runtime_error(std::format("Effect {} P:{:06X} targets an instruction interior",effect,pc));
-        // Only read-only state consumed as a fractional multiplier is a
-        // continuous control. Pointers, loop counts, flags and filter history
-        // retain their original integer/state semantics.
+        // Identify read-only multipliers for optional click reduction. Keep
+        // the original R5-relative load unless a transition is in progress.
         std::set<int> candidates,writes,integers;std::array<int,64> origins;origins.fill(-1);
         for(const auto& [pc,instruction]:instructions) {
             for(const auto number:instruction.product_registers) if(number>=0 && origins[number]>=7) candidates.insert(origins[number]);
@@ -261,7 +260,8 @@ std::string compile_effects(const std::filesystem::path& source,const std::files
             if(static_cast<unsigned>(offset)>=program.descriptor[3]/4) throw std::runtime_error("DSP coefficient exceeds its declared state");
             const auto index=coefficients.size();coefficients.push_back(state_base+offset);
             for(auto& [pc,instruction]:instructions) if(instruction.state_read==offset)
-                instruction.body=std::format("d.write({}, d.coefficient({}));",instruction.read_register,index);
+                instruction.body=std::format("if(d.coefficient_remaining[{0}]) d.write({1}, d.coefficient({0})); else {2}",
+                    index,instruction.read_register,instruction.body);
         }
         for(auto entry:entries) code<<"void "<<routine_name(effect,entry)<<"(Dsp&);\n";
         for(auto entry:entries) {

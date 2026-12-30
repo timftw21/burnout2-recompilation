@@ -197,9 +197,18 @@ void name(std::vector<std::byte>& database,std::size_t offset,const std::wstring
 unsigned custom_music_count(const std::filesystem::path& directory) {
     if(!owned_cache(directory)) return 0;
     std::ifstream file(directory/"ST.DB",std::ios::binary);
-    std::array<std::byte,1024> header{};file.read(reinterpret_cast<char*>(header.data()),header.size());
-    if(!file || u32(header,0)!=1 || u32(header,4)!=1 || u32(header,512)!=0x21371) return 0;
-    const auto count=u32(header,520);return count<=500?count:0;
+    std::array<std::byte,512> header{},record{};
+    file.read(reinterpret_cast<char*>(header.data()),header.size());
+    const auto lists=u32(header,4);
+    if(!file || u32(header,0)!=1 || !lists || lists>max_soundtracks) return 0;
+    unsigned total=0;
+    for(unsigned i=0;i<lists;++i) {
+        file.read(reinterpret_cast<char*>(record.data()),record.size());
+        const auto count=u32(record,8);
+        if(!file || u32(record,0)!=0x21371 || u32(record,4)!=u32(header,12+i*4) || !count || count>songs_per_soundtrack) return 0;
+        total+=count;
+    }
+    return total;
 }
 unsigned import_custom_music(const std::filesystem::path& source,const std::filesystem::path& destination,
     const std::function<bool(unsigned,unsigned,std::string_view)>& progress) {
@@ -212,7 +221,8 @@ unsigned import_custom_music(const std::filesystem::path& source,const std::file
     std::vector<std::filesystem::path> files;
     for(const auto& entry:std::filesystem::directory_iterator(input)) {
         if(entry.is_regular_file() && music_file(entry.path())) {
-            if(files.size()==500) throw std::runtime_error("A custom soundtrack can contain at most 500 songs.");
+            if(files.size()==max_soundtracks*songs_per_soundtrack)
+                throw std::runtime_error("The Xbox music catalogue is full (100 soundtracks of 500 songs).");
             files.push_back(entry.path());
         }
     }
@@ -227,31 +237,44 @@ unsigned import_custom_music(const std::filesystem::path& source,const std::file
     std::filesystem::create_directory(temporary);write_text(temporary/"cache.txt",cache_marker,false);
     try {
         Media media;
-        const auto groups=(files.size()+5)/6;
+        const auto count=static_cast<unsigned>(files.size());
+        const auto lists=(count+songs_per_soundtrack-1)/songs_per_soundtrack;
+        constexpr unsigned groups_per_list=(songs_per_soundtrack+5)/6;
+        const auto groups=(lists-1)*groups_per_list+((count-1)%songs_per_soundtrack)/6+1;
         std::vector<std::byte> database(0xCA00+groups*512);
         const auto put=[&](std::size_t offset,std::uint32_t value){std::memcpy(database.data()+offset,&value,4);};
-        put(0,1);put(4,1);put(8,2);put(12,1);
-        put(512,0x21371);put(516,1);put(520,static_cast<unsigned>(files.size()));
-        const auto collection=wide(path_text(input.filename()));
-        name(database,512+352,collection.empty()?L"Custom music":collection);
+        put(0,1);put(4,lists);put(8,lists+1);
+        auto collection=wide(path_text(input.filename()));
+        if(collection.empty()) collection=L"Custom music";
         std::uint64_t total_time=0;
-        for(unsigned i=0;i<files.size();++i) {
+        for(unsigned i=0;i<count;++i) {
             const auto title=path_text(files[i].filename());
-            const auto keep_running=[&]{return !progress || progress(i,static_cast<unsigned>(files.size()),title);};
+            const auto keep_running=[&]{return !progress || progress(i,count,title);};
             if(!keep_running()) throw std::runtime_error("Music import cancelled.");
-            const auto group=i/6,slot=i%6,song=((group+1)<<16)|slot;
+            const auto list=i/songs_per_soundtrack,index=i%songs_per_soundtrack,base=(list+1)*512;
+            if(!index) {
+                put(12+list*4,list+1);
+                put(base,0x21371);put(base+4,list+1);put(base+8,std::min(count-i,songs_per_soundtrack));
+                name(database,base+352,lists==1?collection:std::format(L"{} - {}",list+1,collection));
+                total_time=0;
+            }
+            // E0E85 indexes the soundtrack's local group table. E0E92 uses
+            // the global record number. A partial group cannot span lists.
+            const auto group=list*groups_per_list+index/6,slot=index%6,song=((group+1)<<16)|slot;
             const auto folder=temporary/std::format("{:04x}",group+1);std::filesystem::create_directories(folder);
             const auto duration=convert(files[i],folder/std::format("{:08x}.WMA",song),keep_running);
             const auto record=0xCA00+group*512;
-            put(512+12+group*4,group);put(record,0x31073);put(record+4,1);put(record+8,group);
+            if(!slot) {
+                put(base+12+index/6*4,group);put(record,0x31073);put(record+4,list+1);put(record+8,index/6);
+            }
             put(record+16+slot*4,song);put(record+40+slot*4,duration);
             name(database,record+64+slot*64,wide(path_text(files[i].stem())));total_time+=duration;
+            if(total_time>UINT32_MAX) throw std::runtime_error("Custom soundtrack total duration exceeds the Xbox limit.");
+            put(base+348,static_cast<unsigned>(total_time));
+            if(i+1==count) put(412,slot==5?(group+2)<<16:song+1);
         }
-        if(total_time>UINT32_MAX) throw std::runtime_error("Custom soundtrack total duration exceeds the Xbox limit.");
-        put(512+348,static_cast<unsigned>(total_time));
-        put(412,((static_cast<unsigned>(files.size())/6+1)<<16)|(static_cast<unsigned>(files.size())%6));
         write_text(temporary/"ST.DB",std::string_view(reinterpret_cast<const char*>(database.data()),database.size()),false);
-        if(progress && !progress(static_cast<unsigned>(files.size()),static_cast<unsigned>(files.size()),{})) throw std::runtime_error("Music import cancelled.");
+        if(progress && !progress(count,count,{})) throw std::runtime_error("Music import cancelled.");
         if(safe_directory(temporary).parent_path()!=parent || safe_directory(previous).parent_path()!=parent)
             throw std::runtime_error("Music import paths left their cache directory.");
         const bool existed=std::filesystem::exists(output);
@@ -259,7 +282,7 @@ unsigned import_custom_music(const std::filesystem::path& source,const std::file
         try {std::filesystem::rename(temporary,output);}
         catch(...) {if(existed) std::filesystem::rename(previous,output);throw;}
         if(existed) remove_cache(previous,parent);
-        return static_cast<unsigned>(files.size());
+        return count;
     } catch(...) {
         if(std::filesystem::exists(temporary)) remove_cache(temporary,parent);
         throw;
@@ -278,7 +301,7 @@ void MusicImport::start(const std::filesystem::path& source,const std::filesyste
                 if(progress_.file!=file) progress_.file=file;return true;
             });
             std::lock_guard lock(mutex_);progress_.completed=progress_.total=count;progress_.succeeded=true;
-            progress_.message=std::format("Imported {} songs. Select your soundtrack in the game's Music Selection menu.",count);progress_.finished=true;
+            progress_.message=std::format("Imported {} songs. Choose a soundtrack in the game's Music Selection menu.",count);progress_.finished=true;
         } catch(const std::exception& error) {
             std::lock_guard lock(mutex_);progress_.message=error.what();progress_.finished=true;
         }

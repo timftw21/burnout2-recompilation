@@ -133,7 +133,7 @@ struct Preferences {
     int ambient_occlusion=0,ambient_occlusion_strength=35;
     bool hdr=false;
     int hdr_paper_white=200,hdr_peak=0;
-    bool custom_music=false,loop_track=false,mute_on_focus_loss=false;
+    bool custom_music=false,loop_track=false,mute_on_focus_loss=false,smooth_effects=false;
     bool skip_intro=false,fast_load=false,clean_hud=true;
     bool discord_presence=false;
     int draw_distance=1,camera_fov=100;
@@ -172,6 +172,7 @@ struct Preferences {
             else if(key=="keyboard") keyboard=value=="1";
             else if(key=="muted") muted=value=="1";
             else if(key=="mute_on_focus_loss") mute_on_focus_loss=value=="1";
+            else if(key=="smooth_effects") smooth_effects=value=="1";
             else if(key=="custom_music") custom_music=value=="1";
             else if(key=="loop_track") loop_track=value=="1";
             else if(key=="skip_intro") skip_intro=value=="1";
@@ -218,6 +219,7 @@ struct Preferences {
         std::ostringstream file;
         file<<"xbe="<<xbe.data()<<"\ndisc="<<disc.data()<<"\nvsync="<<vsync<<"\nfullscreen="<<fullscreen<<"\nkeyboard="<<keyboard
             <<"\nrefresh_rate="<<refresh_rate<<"\nvolume="<<volume<<"\nmuted="<<muted<<"\nmute_on_focus_loss="<<mute_on_focus_loss
+            <<"\nsmooth_effects="<<smooth_effects
             <<"\nresolution_scale="<<resolution_scale<<"\nshow_fps="<<show_fps<<"\nwidescreen="<<(aspect_ratio!=0)<<"\naspect_ratio="<<aspect_ratio
             <<"\ndisplay_filter="<<display_filter<<"\ncamera_fov="<<camera_fov<<"\nlanguage="<<language
             <<"\nantialiasing="<<antialiasing<<"\nanisotropy="<<anisotropy
@@ -1621,12 +1623,14 @@ struct App {
                         setting_help("Silences game audio while another window has focus. Restores your volume when you return.");
                         changed|=audio_changed;
                         if(audio_changed) update_audio_gain();
+                        changed|=setting_toggle("Smooth effect changes",settings.smooth_effects);
+                        setting_help("Blend sudden changes in sound effects over 17 ms to reduce clicks. Leave off for the original timing.");
                         ImGui::Spacing();section("Custom music");
                         ImGui::TextWrapped("Import songs for the Music Selection menu. Your original files stay in place.");
                         ImGui::BeginDisabled(music_importing || music_folder_selection!=nullptr);
                         ImGui::SetNextItemWidth(path_width);
                         ImGui::InputTextWithHint("##Music folder","Choose a music folder",settings.music_folder.data(),settings.music_folder.size(),ImGuiInputTextFlags_ReadOnly);
-                        setting_help("Import up to 500 songs from this folder. Subfolders are skipped.",settings.music_folder.data());
+                        setting_help("Import up to 100 soundtracks of 500 songs each. Larger folders split into numbered soundtracks. Subfolders are skipped.",settings.music_folder.data());
                         ImGui::SameLine();if(ImGui::Button("Browse##music",{browse_width,0})) browse_music();
                         disabled_text("Supports MP3, WAV, WMA, FLAC, M4A and AAC.");
                         ImGui::BeginDisabled(settings.music_folder[0]==0);
@@ -2035,7 +2039,8 @@ struct App {
             renderer->configure(selected.resolution_scale,selected.antialiasing,selected.anisotropy,
                 unsigned(selected.ambient_occlusion),selected.ambient_occlusion_strength/100.0f,selected.hdr_options());
             if(game) game->settings({selected.aspect(),selected.motion_blur,
-                selected.skip_intro,selected.fast_load,selected.clean_hud,unsigned(selected.draw_distance),script_fov.value_or(unsigned(selected.camera_fov)),settings.loop_track,unsigned(selected.resolution_scale)});
+                selected.skip_intro,selected.fast_load,selected.clean_hud,unsigned(selected.draw_distance),script_fov.value_or(unsigned(selected.camera_fov)),
+                settings.loop_track,unsigned(selected.resolution_scale),selected.smooth_effects});
             renderer->clean_hud(selected.clean_hud);renderer->aspect_ratio(selected.aspect());
         };
         try {apply(settings);}
@@ -2082,7 +2087,7 @@ struct App {
         performance.executable(image.sha256);
         if(settings.custom_music && music_songs) host.custom_music_root=music_cache();
         host.mods_root=mods_root;host.enabled_mods=settings.enabled_mods;
-        host.loop_track=settings.loop_track;
+        host.loop_track=settings.loop_track;host.smooth_effects=settings.smooth_effects;
         host.music_loop_changed=[this](bool enabled) {settings.loop_track=enabled;settings_dirty=true;save_settings();};
         if(!airport) host.achievements=&achievements;
         host.script_output=[this](const ScriptResult& output) {receive_script_output(output);};
@@ -2239,7 +2244,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     for(unsigned frame=1;frame<=60;++frame) counter_rate.sample(1+frame*1000000000ULL/120);
     if(std::abs(counter_rate.value-120)>0.01) throw std::runtime_error("Frame rate counter did not measure 120 FPS");
     Preferences saved(false);saved.resolution_scale=max_resolution_scale;saved.select_refresh_rate(144);saved.show_fps=true;saved.aspect_ratio=3;saved.motion_blur=false;saved.bindings[15]=SDL_SCANCODE_Z;
-    saved.custom_music=true;saved.loop_track=true;saved.mute_on_focus_loss=true;copy_text(saved.music_folder.data(),saved.music_folder.size(),"Music/Custom playlist");
+    saved.custom_music=true;saved.loop_track=true;saved.mute_on_focus_loss=true;saved.smooth_effects=true;copy_text(saved.music_folder.data(),saved.music_folder.size(),"Music/Custom playlist");
     saved.antialiasing=6;saved.anisotropy=16;saved.ambient_occlusion=3;saved.ambient_occlusion_strength=47;
     saved.hdr=true;saved.hdr_paper_white=240;saved.hdr_peak=800;saved.discord_presence=true;
     saved.skip_intro=true;saved.fast_load=true;saved.clean_hud=false;saved.draw_distance=4;saved.camera_fov=75;saved.language=4;
@@ -2272,7 +2277,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
         saved.save(preferences);
     }
     if(restored.bindings!=saved.bindings || restored.controller_bindings!=saved.controller_bindings || restored.resolution_scale!=saved.resolution_scale || restored.refresh_rate!=144 || !restored.show_fps || restored.aspect()!=32.f/9 || restored.motion_blur ||
-       !restored.custom_music || !restored.loop_track || !restored.mute_on_focus_loss || restored.music_folder!=saved.music_folder || restored.antialiasing!=6 || restored.anisotropy!=16 || restored.ambient_occlusion!=3 || restored.ambient_occlusion_strength!=47 ||
+       !restored.custom_music || !restored.smooth_effects || !restored.loop_track || !restored.mute_on_focus_loss || restored.music_folder!=saved.music_folder || restored.antialiasing!=6 || restored.anisotropy!=16 || restored.ambient_occlusion!=3 || restored.ambient_occlusion_strength!=47 ||
        !restored.skip_intro || !restored.fast_load || restored.clean_hud || restored.draw_distance!=4 || restored.camera_fov!=75 || restored.language!=4 || restored.enabled_mods!=saved.enabled_mods ||
        !restored.hdr || restored.hdr_paper_white!=240 || restored.hdr_peak!=800 || !restored.discord_presence)
         throw std::runtime_error("New settings did not survive save/load");
@@ -2752,7 +2757,7 @@ std::string check_window(const std::filesystem::path& path,bool warp) {
     const Preferences reset_settings(true,preferences),defaults(false);
     if(reset_settings.xbe!=saved.xbe || reset_settings.disc!=saved.disc || reset_settings.music_folder!=saved.music_folder ||
        reset_settings.bindings!=defaults.bindings || reset_settings.controller_bindings!=defaults.controller_bindings ||
-       reset_settings.refresh_rate!=defaults.refresh_rate || reset_settings.language!=defaults.language || reset_settings.loop_track || !reset_settings.enabled_mods.empty() ||
+       reset_settings.refresh_rate!=defaults.refresh_rate || reset_settings.language!=defaults.language || reset_settings.loop_track || reset_settings.smooth_effects || !reset_settings.enabled_mods.empty() ||
        app.active_camera_fov()!=defaults.camera_fov || !app.achievements.enabled())
         throw std::runtime_error("Restore defaults did not reset preferences and keep configured file locations");
     app.settings.volume=37;app.settings_dirty=true;app.launch=true;app.binding_action=15;

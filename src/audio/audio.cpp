@@ -29,6 +29,14 @@ struct StreamLock {
     }
     ~StreamLock(){if(stream) SDL_UnlockAudioStream(stream);}
 };
+// 22C150 rounds the ratio to single precision before 232635 converts
+// log2(ratio) to signed pitch units with FISTP. Format setup uses it too.
+std::int32_t frequency_pitch(std::uint32_t hz) {
+    if(hz==48000) return 0;
+    if(hz<100 || hz>200000) throw std::runtime_error("Audio frequency is outside 100..200000");
+    const float ratio=hz*(1.f/48000);
+    return static_cast<std::int32_t>(std::round(4096*std::log2(double(ratio))));
+}
 void validate(AudioFormat format,bool bus=false) {
     if((format.channels!=1 && format.channels!=2) || format.rate<100 || format.rate>200000)
         throw std::runtime_error("Unsupported audio channel count or sample rate");
@@ -63,6 +71,7 @@ void decode_adpcm(AudioFormat format,const std::byte* source,std::span<float> re
     }
 }
 }
+std::int32_t AudioFormat::pitch() const {return frequency_pitch(rate);}
 struct Audio::Effects {
     Dsp state;
     std::array<std::byte,0x6000> pending{};
@@ -127,16 +136,18 @@ struct Audio::Packets {
     struct Packet {std::span<const std::byte> data;AudioCompletion completion;};
     std::vector<Packet> slots;
     unsigned head=0,count=0,done=0;
-    bool paused=false,started=false,discontinuous=false,envelope_complete=false;
+    bool paused=false,waiting=false,started=false,discontinuous=false,envelope_complete=false;
     explicit Packets(unsigned capacity):slots(capacity) {}
 };
 struct Audio::ControlQueue {
-    enum Kind {frequency,pitch,spatial,volume,headroom,effect_parameter};
+    enum Kind {pitch,spatial,volume,headroom,effect_parameter};
     struct Control {
-        std::uint32_t id=0,kind=0,hz=0,mask=0;
+        std::uint32_t id=0,kind=0,word=0,mask=0;
         double pitch=1;
         float gain=1;
         std::array<float,2> pan{1,1},front_back{1,0},environment_gain{1,0},environment_pole{};
+        HrtfEntry ears{};
+        float center=1;
     };
     static constexpr std::uint32_t capacity=4096,mask=capacity-1;
     std::array<Control,capacity> values{};
@@ -224,6 +235,9 @@ void Audio::restore(const Capture& capture) {
             !std::isfinite(value.spatial_pitch) || value.spatial_pitch<=0 || value.step*value.spatial_pitch>UINT32_MAX ||
             invalid(value.gain) || invalid(value.headroom) || invalid(value.spatial_gain) ||
             std::ranges::any_of(value.previous_gains,invalid) ||
+            !std::isfinite(value.previous_step) || value.previous_step<0 || value.previous_step>4 || invalid(value.center) ||
+            std::ranges::any_of(value.history,invalid) ||
+            std::ranges::any_of(value.previous_samples,[&](const auto& frame){return std::ranges::any_of(frame,invalid);}) ||
             std::ranges::any_of(value.block,invalid) || std::ranges::any_of(value.bin_gains,invalid) ||
             std::ranges::any_of(value.spatial_pan,invalid) || std::ranges::any_of(value.front_back,invalid) ||
             std::ranges::any_of(value.environment_gain,invalid) ||
@@ -292,13 +306,17 @@ std::string Audio::inspect_capture(const std::filesystem::path& source,const std
                                  const std::filesystem::path& output) {
     if(std::filesystem::exists(output)) throw std::runtime_error("Audio inspection requires a fresh output directory");
     File file(source);const auto header=file.read(0,32);
-    if(std::memcmp(header.data(),"B2AUD001",8) || (u32(header,8)!=sizeof(VoiceState) && u32(header,8)!=sizeof(VoiceControls)) || u32(header,28)!=256 ||
+    if(std::memcmp(header.data(),"B2AUD001",8) || (u32(header,8)!=sizeof(VoiceState) && u32(header,8)!=sizeof(LegacyVoiceState) && u32(header,8)!=sizeof(VoiceControls)) || u32(header,28)!=256 ||
         u32(header,12)>64*1024*1024 || u32(header,24)>16*1024*1024)
         throw std::runtime_error("Unsupported audio capture format or bounds");
     auto saved=std::make_unique<Capture>();saved->clock=u32(header,16);std::uint64_t position=32;
     const auto read=[&](auto& value){file.read(position,std::as_writable_bytes(std::span(&value,1)));position+=sizeof(value);};
     if(u32(header,8)==sizeof(VoiceState)) read(saved->voices);
-    else for(auto& voice:saved->voices) read(static_cast<VoiceControls&>(voice));
+    else for(auto& voice:saved->voices) {
+        if(u32(header,8)==sizeof(LegacyVoiceState)) read(static_cast<LegacyVoiceState&>(voice));
+        else read(static_cast<VoiceControls&>(voice));
+        voice.allocated=true;
+    }
     // Validate serialized object representations before reading them as bool.
     const auto check_flag=[](const bool& flag) {
         static_assert(sizeof(bool)==1);
@@ -306,6 +324,7 @@ std::string Audio::inspect_capture(const std::filesystem::path& source,const std
     };
     for(const auto& voice:saved->voices) {
         check_flag(voice.used);check_flag(voice.playing);check_flag(voice.loop);check_flag(voice.gains_ready);
+        check_flag(voice.allocated);check_flag(voice.synchronized);
     }
     read(saved->offsets);read(saved->headroom);
     if(u32(header,20)) {
@@ -390,7 +409,7 @@ std::vector<float> decode_audio(AudioFormat format,std::span<const std::byte> da
         decode_adpcm(format,data.data()+block*format.block_align,std::span(result).subspan(block*64*format.channels,64*format.channels));
     return result;
 }
-Audio::Audio(bool output,float gain):voices_{},controls_(std::make_unique<ControlQueue>()) {
+Audio::Audio(bool output,float gain):voices_(256),controls_(std::make_unique<ControlQueue>()) {
     if(!(gain>=0 && gain<=1)) throw std::runtime_error("Output volume must be between zero and one");
     if(!output) return;
     if(!SDL_InitSubSystem(SDL_INIT_AUDIO)) throw std::runtime_error(SDL_GetError());
@@ -448,7 +467,8 @@ Audio::Voice& Audio::voice(std::uint32_t id) {
 void Audio::publish_status(const Voice& value) {
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
     publish_position(value);
-    const auto status=value.used?8U|(value.playing?(value.loop?5U:1U):0U):0U;
+    const auto status=value.used?8U|((value.playing || value.synchronized)?
+        (value.synchronized?2U:1U)|(value.loop?4U:0U):0U):0U;
     auto& saved=statuses_[&value-voices_.data()];
     if(saved.load(std::memory_order_relaxed)!=status) saved.store(status,std::memory_order_relaxed);
 }
@@ -476,32 +496,48 @@ void Audio::apply_controls() {
     for(;head!=tail;++head) {
         const auto& update=queue.values[head&ControlQueue::mask];
         if(update.kind==ControlQueue::effect_parameter) {
-            effect_parameter(update.id,update.hz,update.mask);continue;
+            effect_parameter(update.id,update.word,update.mask);continue;
         }
         auto& value=voices_[update.id-1];
         switch(update.kind) {
-        case ControlQueue::frequency:value.step=(update.hz?update.hz:value.format.rate)/48000.0;break;
         case ControlQueue::pitch:value.step=update.pitch;break;
         case ControlQueue::volume:value.gain=update.gain;break;
         case ControlQueue::headroom:value.headroom=update.gain;break;
         case ControlQueue::spatial:
             value.spatial_gain=update.gain;value.spatial_pan=update.pan;value.spatial_pitch=update.pitch;
             value.front_back=update.front_back;value.environment_gain=update.environment_gain;value.environment_pole=update.environment_pole;
+            value.ears=update.ears;value.center=update.center;
             break;
         }
     }
     queue.head.store(head,std::memory_order_release);
 }
-std::uint32_t Audio::create(AudioFormat format,AudioBus bus,std::uint32_t input_bin) {
+// 230D5E allocates 3D voices below slot 64 and ordinary voices above it.
+// 2353D5 and 2318BC defer that reservation for flag 40000h.
+bool Audio::acquire_voice(Voice& value) {
+    if(value.allocated) return true;
+    const auto spatial=value.flags&0x10;
+    const auto used=std::ranges::count_if(voices_,[&](const Voice& v){return v.allocated && (v.flags&0x10)==spatial;});
+    if(used>=(spatial?64:192)) return false;
+    value.allocated=true;
+    return true;
+}
+bool Audio::can_synchronize(const Voice& value) const {
+    // 23128F reserves up to 29 voices in one synchronized group.
+    return value.synchronized || std::ranges::count_if(voices_,&Voice::synchronized)<29;
+}
+std::uint32_t Audio::create(AudioFormat format,AudioBus bus,std::uint32_t input_bin,std::uint32_t flags) {
     if(bus==AudioBus::submix && input_bin==UINT32_MAX) input_bin=31;
     if((bus==AudioBus::none && input_bin!=UINT32_MAX) || (bus!=AudioBus::none && input_bin>=32))
         throw std::runtime_error("Invalid audio input mix bin");
     validate(format,bus!=AudioBus::none);StreamLock lock(stream_);apply_controls();
     for(unsigned i=0;i<voices_.size();++i) if(!voices_[i].used) {
-        auto& value=voices_[i];value=Voice{};value.format=format;value.step=format.rate/48000.0;
+        auto& value=voices_[i];value=Voice{};value.flags=flags;
+        if(!(flags&0x40000) && !acquire_voice(value)) return 0;
+        value.format=format;value.step=std::exp2(format.pitch()/4096.);
         value.used=true;value.bus=bus;value.input_bin=input_bin;value.bin_gains.fill(1);publish_status(value);return i+1;
     }
-    throw std::runtime_error("Native audio voice capacity exhausted");
+    return 0;
 }
 void Audio::release(std::uint32_t id) {
     Voice retired;
@@ -521,7 +557,7 @@ void Audio::data(std::uint32_t id,std::span<const std::byte> bytes) {
     value.encoded.swap(encoded);value.source=value.encoded;value.cached_block=UINT32_MAX;value.source_address=0;
     value.byte_count=static_cast<std::uint32_t>(bytes.size());
     value.cursor=0;value.play_start=0;value.play_frames=frames(value.format,value.byte_count);
-    value.environment_history={};
+    value.reset_history();value.synchronized=false;value.stop_after=0;
     value.loop_start=0;value.loop_frames=value.play_frames;value.playing=false;publish_status(value);
 }
 void Audio::bind(std::uint32_t id,std::span<const std::byte> bytes,std::uint32_t source_address) {
@@ -530,13 +566,13 @@ void Audio::bind(std::uint32_t id,std::span<const std::byte> bytes,std::uint32_t
     if(value.bus!=AudioBus::none && !bytes.empty()) throw std::runtime_error("Mix buses cannot bind encoded sample data");
     value.encoded.swap(retired);value.source=bytes;value.cached_block=UINT32_MAX;value.source_address=source_address;
     value.byte_count=static_cast<std::uint32_t>(bytes.size());value.cursor=0;value.play_start=0;
-    value.environment_history={};
+    value.reset_history();value.synchronized=false;value.stop_after=0;
     value.play_frames=value.byte_count/value.format.block_align*(value.format.tag==0x69?64:1);
     value.loop_start=0;value.loop_frames=value.play_frames;value.playing=false;publish_status(value);
 }
 void Audio::format(std::uint32_t id,AudioFormat format) {
     StreamLock lock(stream_);apply_controls();auto& value=voice(id);validate(format,value.bus!=AudioBus::none);
-    if(value.format==format) {value.step=format.rate/48000.0;return;}
+    if(value.format==format) {value.step=std::exp2(format.pitch()/4096.);return;}
     if(value.packets && value.packets->count>value.packets->done) throw std::runtime_error("Cannot change the format of queued audio packets");
     const auto bytes=[&](std::uint32_t count){return count/(value.format.tag==0x69?64:1)*value.format.block_align;};
     // The bound size is memory capacity; only complete codec blocks are playable.
@@ -548,8 +584,8 @@ void Audio::format(std::uint32_t id,AudioFormat format) {
     const auto loop_frames=count(bytes(value.loop_start+value.loop_frames))-loop_start;
     const auto cursor_bytes=bytes(static_cast<std::uint32_t>(value.cursor));
     const auto cursor=cursor_bytes/format.block_align*(format.tag==0x69?64:1);
-    value.format=format;value.step=format.rate/48000.0;value.cached_block=UINT32_MAX;
-    value.environment_history={};
+    value.format=format;value.step=std::exp2(format.pitch()/4096.);value.cached_block=UINT32_MAX;
+    value.reset_history();
     value.play_start=play_start;value.play_frames=play_frames;value.loop_start=loop_start;value.loop_frames=loop_frames;
     value.cursor=std::min(cursor,play_frames);
     publish_position(value);
@@ -579,14 +615,29 @@ std::array<float,2> Audio::sample(Voice& value,std::uint32_t frame) {
     }
     return result;
 }
-void Audio::play(std::uint32_t id,bool loop) {
+bool Audio::play(std::uint32_t id,unsigned flags) {
     StreamLock lock(stream_);auto& value=voice(id);
-    if(!value.playing) value.gains_ready=false;
     if(value.bus==AudioBus::none && !value.play_frames) throw std::runtime_error("Cannot play an empty audio buffer");
-    if(value.cursor>=value.play_frames) value.cursor=0;
-    value.loop=loop;value.playing=true;value.cached_block=UINT32_MAX;publish_status(value);
+    const bool synchronize=(flags&4) && !value.playing;
+    if((synchronize && !can_synchronize(value)) || !acquire_voice(value)) return false;
+    if((flags&2) || value.cursor>=value.play_frames) value.cursor=0;
+    if(!value.playing || (flags&2)) value.reset_history();
+    value.synchronized=synchronize;value.loop=(flags&1)!=0;value.playing=!synchronize;
+    value.cached_block=UINT32_MAX;publish_status(value);return true;
 }
-void Audio::stop(std::uint32_t id){StreamLock lock(stream_);auto& value=voice(id);value.playing=false;value.gains_ready=false;publish_status(value);}
+void Audio::stop_voice(Voice& value,unsigned flags) {
+    // 23524F drops the loop for RELEASEWAVEFORM with ENVELOPE. The
+    // descriptors used by this title have zero release time (22F0B3).
+    if((flags&3)==3) value.loop=false;
+    value.playing=false;value.synchronized=false;value.gains_ready=false;
+    if(value.flags&0x40000) value.allocated=false;
+    publish_status(value);
+}
+void Audio::stop(std::uint32_t id,unsigned flags,std::uint64_t delay) {
+    StreamLock lock(stream_);auto& value=voice(id);
+    value.stop_after=delay;value.stop_flags=flags;
+    if(!delay) stop_voice(value,flags);
+}
 std::uint32_t Audio::status(std::uint32_t id) {
     if(failed_.load(std::memory_order_acquire)) throw std::runtime_error(failure());
     if(!id || id>statuses_.size()) throw std::runtime_error("Invalid native audio voice");
@@ -604,7 +655,7 @@ AudioPosition Audio::current_position(const Voice& value) {
     const auto samples=value.format.tag==0x69?64U:1U;
     const auto bytes=[&](std::uint32_t count){return count/samples*value.format.block_align;};
     const auto play=bytes(frame);
-    if(!value.playing || !value.byte_count) return {play,play};
+    if((!value.playing && !value.synchronized) || !value.byte_count) return {play,play};
     // Original CMcpxBuffer::GetCurrentPosition (234D32): at least one codec
     // block ahead, with separate loop-region and allocation-capacity wrapping.
     const auto ahead=std::max(bytes(32),std::uint32_t(value.format.block_align));
@@ -619,7 +670,7 @@ void Audio::position(std::uint32_t id,std::uint32_t bytes) {
     const auto frame=frames(value.format,bytes);
     if(frame>value.play_frames) throw std::runtime_error("Audio position exceeds the play region");
     value.cursor=frame;value.cached_block=UINT32_MAX;
-    value.environment_history={};value.gains_ready=false;
+    value.reset_history();
     publish_position(value);
 }
 void Audio::region(std::uint32_t id,bool loop,std::uint32_t start,std::uint32_t bytes) {
@@ -628,7 +679,7 @@ void Audio::region(std::uint32_t id,bool loop,std::uint32_t start,std::uint32_t 
     const auto total=loop?value.play_frames:value.byte_count/value.format.block_align*(value.format.tag==0x69?64:1);
     if(first>total || count>total-first) throw std::runtime_error("Audio region exceeds its buffer");
     if(loop){value.loop_start=first;value.loop_frames=count?count:total-first;}
-    else {value.play_start=first;value.play_frames=count?count:total-first;value.cursor=0;value.loop_start=0;value.loop_frames=value.play_frames;}
+    else {value.play_start=first;value.play_frames=count?count:total-first;value.cursor=0;value.reset_history();value.loop_start=0;value.loop_frames=value.play_frames;}
     publish_position(value);
 }
 void Audio::volume(std::uint32_t id,std::int32_t db) {
@@ -663,18 +714,19 @@ void Audio::mixbins(std::uint32_t id,std::span<const MixBin> bins,bool volumes_o
         value.bin_gains[bin.bin]=bin.volume==-10000?0:std::pow(10.0f,bin.volume/2000.0f);
     }
 }
-void Audio::frequency(std::uint32_t id,std::uint32_t hz) {
-    status(id);
-    if(hz && (hz<100 || hz>200000)) throw std::runtime_error("Audio frequency is outside 100..200000");
-    const auto at=reserve_controls(1);
-    controls_->values[at&ControlQueue::mask]={.id=id,.kind=ControlQueue::frequency,.hz=hz};
-    controls_->tail.store(at+1,std::memory_order_release);
+std::int32_t Audio::frequency(std::uint32_t id,std::uint32_t hz) {
+    if(!hz) {StreamLock lock(stream_);hz=voice(id).format.rate;}
+    const auto units=frequency_pitch(hz);
+    pitch(id,units);
+    return units;
 }
 void Audio::pitch(std::uint32_t id,std::int32_t pitch) {
-    // Original 22C150/232635: 4096 * log2(frequency / 48000).
-    if(pitch<-32767 || pitch>8191) throw std::runtime_error("Audio pitch is outside -32767..8191");
+    // A legal base frequency can be outside the final hardware range.
+    // Clamp after combining the other pitch contributions in mix_bins.
+    const auto step=std::exp2(pitch/4096.);
+    if(!std::isfinite(step) || step<=0) throw std::runtime_error("Unrepresentable audio pitch");
     status(id);const auto at=reserve_controls(1);
-    controls_->values[at&ControlQueue::mask]={.id=id,.kind=ControlQueue::pitch,.pitch=std::exp2(pitch/4096.0)};
+    controls_->values[at&ControlQueue::mask]={.id=id,.kind=ControlQueue::pitch,.pitch=step};
     controls_->tail.store(at+1,std::memory_order_release);
 }
 void Audio::route(std::uint32_t id,std::uint32_t destination) {
@@ -693,7 +745,7 @@ void Audio::spatial(std::span<const std::uint32_t> ids,std::span<const SpatialRe
     if(ids.empty()) return;
     const auto unit=[](float value){return !std::isfinite(value) || value<0 || value>1;};
     for(const auto& adjustment:adjustments)
-    if(unit(adjustment.gain) || !std::isfinite(adjustment.pitch) || adjustment.pitch<=0 ||
+    if(unit(adjustment.gain) || unit(adjustment.center) || !std::isfinite(adjustment.pitch) || adjustment.pitch<=0 ||
         std::ranges::any_of(adjustment.pan,unit) || std::ranges::any_of(adjustment.front_back,unit) ||
         std::ranges::any_of(adjustment.environment_pole,[](float value){return !std::isfinite(value) || value<0 || value>=1;}) ||
         std::ranges::any_of(adjustment.environment_gain,[](float value){return !std::isfinite(value) || value<0 || value>std::sqrt(10.0f);}))
@@ -704,7 +756,8 @@ void Audio::spatial(std::span<const std::uint32_t> ids,std::span<const SpatialRe
         const auto& adjustment=adjustments[i];
         controls_->values[(at+i)&ControlQueue::mask]={.id=ids[i],.kind=ControlQueue::spatial,.pitch=adjustment.pitch,
             .gain=adjustment.gain,.pan=adjustment.pan,.front_back=adjustment.front_back,
-            .environment_gain=adjustment.environment_gain,.environment_pole=adjustment.environment_pole};
+            .environment_gain=adjustment.environment_gain,.environment_pole=adjustment.environment_pole,
+            .ears=adjustment.ears,.center=adjustment.center};
     }
     controls_->tail.store(at+static_cast<unsigned>(ids.size()),std::memory_order_release);
 }
@@ -723,14 +776,16 @@ bool Audio::packet(std::uint32_t id,std::span<const std::byte> data,std::uint32_
     StreamLock lock(stream_);auto& value=packet_voice(id);auto& packets=*value.packets;
     if(data.empty() || data.size()>UINT32_MAX) throw std::runtime_error("Invalid audio packet length");
     const auto count=frames(value.format,static_cast<std::uint32_t>(data.size()));
-    if(packets.count==packets.slots.size()) return false;
+    if(packets.count==packets.slots.size() || !acquire_voice(value)) return false;
     packets.slots[(packets.head+packets.count)%packets.slots.size()]={data,{token,static_cast<std::uint32_t>(data.size()),0}};
     if(packets.count++==packets.done) {
         value.source=data;value.byte_count=static_cast<std::uint32_t>(data.size());value.play_frames=count;
+        value.reset_history();
         value.play_start=0;value.cursor=0;value.cached_block=UINT32_MAX;
     }
-    packets.started=true;packets.discontinuous=false;
-    value.playing=!packets.paused && !packets.envelope_complete;publish_status(value);return true;
+    packets.started=!packets.waiting;packets.discontinuous=false;
+    value.playing=packets.started && !packets.paused && !value.synchronized && !packets.envelope_complete;
+    publish_status(value);return true;
 }
 unsigned Audio::completed(std::uint32_t id,std::span<AudioCompletion> output) {
     StreamLock lock(stream_);auto& packets=*packet_voice(id).packets;
@@ -743,25 +798,35 @@ unsigned Audio::completed(std::uint32_t id,std::span<AudioCompletion> output) {
 std::uint32_t Audio::packet_status(std::uint32_t id) {
     StreamLock lock(stream_);const auto& value=packet_voice(id);const auto& packets=*value.packets;
     std::uint32_t status=packets.count<packets.slots.size()?1:0;
-    if(packets.paused) status|=0x20000;
+    if(packets.started && (packets.paused || value.synchronized)) status|=0x20000;
     else if(value.playing) status|=0x10000;
     else if(packets.started && !packets.discontinuous && !packets.envelope_complete) status|=0x60000;
     if(packets.envelope_complete) status|=0x80000;
     return status;
 }
-void Audio::pause(std::uint32_t id,unsigned mode) {
+bool Audio::pause(std::uint32_t id,unsigned mode) {
     StreamLock lock(stream_);auto& value=packet_voice(id);auto& packets=*value.packets;
-    if(mode!=0 && mode!=1 && mode!=3) throw std::runtime_error("Unsupported audio stream pause mode");
-    packets.paused=mode==1 || (mode==3 && !packets.started);
-    value.playing=!packets.paused && !packets.envelope_complete && packets.count>packets.done;
-    publish_status(value);
+    if(mode>3 || (mode==2 && !can_synchronize(value))) return false;
+    // 2324D0 distinguishes a synchronized voice (40h) from the no-activate
+    // flag (20h). A queued stream held before activation starts on resume.
+    if(mode==3 && !packets.started) {packets.waiting=true;return true;}
+    if(!mode && packets.waiting) {packets.waiting=false;packets.started=packets.count>packets.done;}
+    value.synchronized=mode==2;packets.paused=mode==1;
+    value.playing=packets.started && !packets.paused && !value.synchronized && !packets.envelope_complete && packets.count>packets.done;
+    publish_status(value);return true;
 }
-void Audio::flush(std::uint32_t id,unsigned flags) {
+void Audio::flush(std::uint32_t id,unsigned flags,std::uint64_t delay) {
     if(flags&~7U) throw std::runtime_error("Unsupported audio stream flush flags");
-    StreamLock lock(stream_);auto& value=packet_voice(id);auto& packets=*value.packets;
-    // Original default stream envelopes have zero release time. ENVELOPE2
-    // retains completion and prevents reactivation until a regular Flush.
-    if((flags&4) && (packets.envelope_complete || !packets.started)) return;
+    StreamLock lock(stream_);auto& value=packet_voice(id);
+    value.stop_after=flags?delay:0;value.stop_flags=flags;
+    if(!value.stop_after) flush_packets(value,flags);
+}
+void Audio::flush_packets(Voice& value,unsigned flags) {
+    auto& packets=*value.packets;
+    // 231963 only posts a release/flush for an active stream.
+    if(flags && (!packets.started || packets.envelope_complete)) return;
+    // Default ENVELOPE2 has zero release time and prevents reactivation
+    // until a regular Flush.
     packets.envelope_complete=(flags&4) && packets.started;
     for(unsigned n=packets.done;n<packets.count;++n) {
         auto& item=packets.slots[(packets.head+n)%packets.slots.size()];
@@ -773,20 +838,121 @@ void Audio::flush(std::uint32_t id,unsigned flags) {
     }
     packets.done=packets.count;packets.started=false;packets.discontinuous=false;packets.paused=false;
     value.playing=false;value.source={};value.cursor=0;value.play_frames=0;value.byte_count=0;value.cached_block=UINT32_MAX;
+    packets.waiting=false;value.synchronized=false;value.reset_history();
+    if(value.flags&0x40000) value.allocated=false;
     publish_status(value);
 }
 void Audio::discontinuity(std::uint32_t id) {
-    StreamLock lock(stream_);packet_voice(id).packets->discontinuous=true;
+    StreamLock lock(stream_);auto& value=packet_voice(id);auto& packets=*value.packets;
+    // 231F67 marks outstanding packets. An empty queue instead goes
+    // through 231E29(0,1), including its active-voice check.
+    if(packets.count!=packets.done) packets.discontinuous=true;
+    else flush_packets(value,1);
 }
 bool Audio::next_packet(Voice& value) {
     auto& packets=*value.packets;
     while(value.cursor>=value.play_frames) {
         value.cursor-=value.play_frames;++packets.done;value.cached_block=UINT32_MAX;
-        if(packets.done==packets.count) {value.source={};value.byte_count=0;value.play_frames=0;value.cursor=0;value.playing=false;publish_status(value);return false;}
+        if(packets.done==packets.count) {
+            value.source={};value.byte_count=0;value.play_frames=0;value.cursor=0;value.playing=false;
+            return false;
+        }
         value.source=packets.slots[(packets.head+packets.done)%packets.slots.size()].data;
         value.byte_count=static_cast<std::uint32_t>(value.source.size());value.play_frames=frames(value.format,value.byte_count);
     }
     return true;
+}
+// Retail MCPX impulse and single-tap measurements, including the half-step
+// kernel and HRIR encoding: https://github.com/xemu-project/xemu/pull/3105
+std::array<float,2> Audio::resample(Voice& value,unsigned first,float fraction) {
+    const auto source=[&](unsigned offset) {
+        auto frame=first+offset;
+        if(value.packets && frame>=value.play_frames) {
+            const auto& packets=*value.packets;
+            frame-=value.play_frames;
+            for(unsigned n=packets.done+1;n<packets.count;++n) {
+                const auto data=packets.slots[(packets.head+n)%packets.slots.size()].data;
+                const auto size=frames(value.format,static_cast<unsigned>(data.size()));
+                if(frame>=size) {frame-=size;continue;}
+                const auto saved=value.source;value.source=data;value.cached_block=UINT32_MAX;
+                const auto result=sample(value,frame);
+                value.source=saved;value.cached_block=UINT32_MAX;return result;
+            }
+            return std::array<float,2>{};
+        }
+        if(value.loop && value.loop_frames && frame>=value.loop_start+value.loop_frames)
+            frame=value.loop_start+(frame-value.loop_start)%value.loop_frames;
+        if(frame>=value.play_frames) return std::array<float,2>{};
+        return sample(value,value.play_start+frame);
+    };
+    // 8-point Lagrange interpolation at nodes -3..4. Prefix and suffix
+    // products avoid division by the fractional distance from a node.
+    const auto center=source(0);
+    auto result=center;
+    if(fraction!=0) {
+        constexpr double inverse[]={-1./5040,1./720,-1./240,1./144,-1./144,1./240,-1./720,1./5040};
+        std::array<double,8> weights;
+        double product=1;
+        for(unsigned i=0;i<8;++i) {
+            weights[i]=product*inverse[i];product*=double(fraction)+3-i;
+        }
+        product=1;
+        for(int i=7;i>=0;--i) {
+            weights[i]=std::floor(weights[i]*product*65536+0.5)/65536;product*=double(fraction)+3-i;
+        }
+        result={};
+        for(unsigned i=0;i<8;++i) {
+            const auto pair=i<3?value.previous_samples[i]:i==3?center:source(i-3);
+            for(unsigned c=0;c<value.format.channels;++c) result[c]+=float(weights[i])*pair[c];
+        }
+    }
+    const auto consumed=static_cast<unsigned>(value.cursor)-first;
+    for(unsigned i=0;i<consumed;++i) {
+        auto& previous=value.previous_samples;
+        previous[0]=previous[1];previous[1]=previous[2];previous[2]=i?source(i):center;
+    }
+    return result;
+}
+void Audio::filter_ears(Voice& value,std::span<const float> signal,std::span<std::array<float,2>> output) {
+    // 2337D2..23383F sends 31 sign-magnitude minifloats per ear and
+    // the far ear's delay in whole samples. The taps are not normalized.
+    static constexpr auto taps=[] {
+        std::array<float,256> table{};
+        for(unsigned byte=0;byte<256;++byte) {
+            const auto exponent=(byte>>4)&7,mantissa=byte&15;
+            const auto magnitude=exponent?(16+mantissa)<<(exponent-1):mantissa;
+            table[byte]=float(magnitude)*((byte&128)?-1.f/2048:1.f/2048);
+        }
+        return table;
+    }();
+    if(signal.empty()) return;
+    auto& history=value.history;
+    std::move_backward(history.begin(),history.end()-signal.size(),history.end());
+    std::reverse_copy(signal.begin(),signal.end(),history.begin());
+    if(value.previous_ears==HrtfEntry{}) value.previous_ears=value.ears;
+    for(unsigned ear=0;ear<2;++ear) {
+        const auto& from=value.previous_ears[ear];const auto& to=value.ears[ear];
+        const bool changing=from!=to;
+        std::array<float,32> kernel{},delta{};
+        for(unsigned k=0;k<31;++k) {
+            kernel[k]=taps[from[k]];delta[k]=(taps[to[k]]-kernel[k])/32;
+        }
+        for(unsigned n=0;n<signal.size();++n) {
+            // A changed entry starts at the previous setting and takes a
+            // 32-sample block to settle. Delay follows the same transition.
+            const float delay=(from[31]&63)+float(int(to[31]&63)-int(from[31]&63))*n/32;
+            const unsigned offset=static_cast<unsigned>(delay);
+            const float fraction=delay-offset;
+            const auto* input=&history[signal.size()-1-n+offset];
+            std::array<float,4> sum{};
+            for(unsigned k=0;k<32;++k) {
+                sum[k%4]+=kernel[k]*(input[k]+fraction*(input[k+1]-input[k]));
+                if(changing) kernel[k]+=delta[k];
+            }
+            output[n][ear]=(sum[0]+sum[1])+(sum[2]+sum[3]);
+        }
+    }
+    value.previous_ears=value.ears;
 }
 void Audio::mix_voice(Voice& value,std::span<const std::array<float,2>> samples,std::span<float> output,unsigned frame_count) {
     if(!probe_) {send_voice(value,samples,output,frame_count);return;}
@@ -825,7 +991,7 @@ void Audio::send_voice(Voice& value,std::span<const std::array<float,2>> samples
         const auto bin=sink->bins[i];
         gains[i]=gain*sink->bin_gains[bin]*((bin==0 || bin==4 || bin==6 || bin==8)?pan[0]:(bin==1 || bin==5 || bin==7 || bin==9)?pan[1]:1);
         if(bin>=6 && bin<=9) gains[i]*=value.front_back[bin>=8]*value.environment_gain[0];
-        else if(bin==2) gains[i]*=value.environment_gain[0];
+        else if(bin==2) gains[i]*=value.center*value.environment_gain[0];
         else if(bin==10) {
             gains[i]*=value.environment_gain[1];
             if(gains[i] && (!effects_ || !effects_->reverb)) throw std::runtime_error("Environmental audio requires an assigned reverb effect");
@@ -834,17 +1000,32 @@ void Audio::send_voice(Voice& value,std::span<const std::array<float,2>> samples
     if(!value.gains_ready) {value.previous_gains=gains;value.gains_ready=true;}
     std::array<float,8> gain_steps{};
     for(unsigned i=0;i<sink->bin_count;++i) gain_steps[i]=(gains[i]-value.previous_gains[i])/frame_count;
+    const bool hrtf=value.ears!=HrtfEntry{};
+    std::array<float,32> direct;
+    std::array<std::array<float,2>,32> ears;
+    if(hrtf) {
+        for(unsigned frame=0;frame<samples.size();++frame) {
+            auto& previous=value.environment_history[0][0];
+            const auto pole=value.environment_pole[0];
+            direct[frame]=previous=(1-pole)*samples[frame][0]+pole*previous;
+        }
+        filter_ears(value,std::span(direct).first(samples.size()),ears);
+    }
     for(unsigned frame=0;frame<samples.size();++frame) {
         std::array<std::array<float,2>,2> filtered{};
-        for(unsigned path=0;path<2;++path) for(unsigned channel=0;channel<channels;++channel) {
+        for(unsigned path=hrtf?1:0;path<2;++path) for(unsigned channel=0;channel<(hrtf?1:channels);++channel) {
             const auto pole=value.environment_pole[path];
             auto& previous=value.environment_history[path][channel];
             previous=pole?(1-pole)*samples[frame][channel]+pole*previous:samples[frame][channel];filtered[path][channel]=previous;
         }
         for(unsigned bin=0;bin<sink->bin_count;++bin) {
             const auto target=sink->bins[bin];
-            const auto& signal=target==10?filtered[1]:(target==2 || (target>=6 && target<=9))?filtered[0]:samples[frame];
-            output[target*frame_count+frame]+=signal[bin%channels]*(value.previous_gains[bin]+gain_steps[bin]*(frame+1));
+            // The four 3D routes are left front/rear, then right front/rear.
+            // Later routes bypass the ears and retain the direct/room sends.
+            float signal;
+            if(hrtf) signal=bin<4?ears[frame][bin/2]:(bin&1)?filtered[1][0]:direct[frame];
+            else signal=(target==10?filtered[1]:(target==2 || (target>=6 && target<=9))?filtered[0]:samples[frame])[bin%channels];
+            output[target*frame_count+frame]+=signal*(value.previous_gains[bin]+gain_steps[bin]*(frame+1));
         }
     }
     value.previous_gains=gains;
@@ -856,8 +1037,32 @@ void Audio::mix_bins(std::span<float> output,unsigned frame_count) {
         (value.bus==AudioBus::none || value.bus==AudioBus::effects_manual))
         for(auto cursor=value.route;cursor;cursor=voices_[cursor-1].route) active[cursor-1]=true;
     for(auto& value:voices_) {
-        if(!value.used || !value.playing || value.bus!=AudioBus::none) continue;
-        const auto channels=value.format.channels;
+        if(!value.used) continue;
+        auto count_limit=frame_count;
+        bool due=false;
+        if(value.stop_after) {
+            count_limit=static_cast<unsigned>(std::min<std::uint64_t>(frame_count,value.stop_after));
+            value.stop_after-=count_limit;
+            due=!value.stop_after;
+        }
+        const auto finish_stop=[&] {
+            if(value.packets) flush_packets(value,value.stop_flags);
+            else stop_voice(value,value.stop_flags);
+        };
+        if(!value.playing || value.bus!=AudioBus::none) {
+            if(due) finish_stop();
+            continue;
+        }
+        // 233229 adds the source, Doppler and output pitches before
+        // clamping. MCPX interpolates in log pitch, then advances in 16.16.
+        double rate=value.step*value.spatial_pitch;
+        if(value.route) {
+            const auto& destination=voices_[value.route-1];
+            rate*=destination.step*destination.spatial_pitch;
+        }
+        const auto target=std::clamp(rate,std::exp2(-32767./4096),std::exp2(8191./4096));
+        double step=value.previous_step?value.previous_step:target;
+        const auto ratio=step==target?1.:std::exp2(std::log2(target/step)/32);
         std::array<std::array<float,2>,32> samples;unsigned count=0;
         const bool looping=value.loop && value.loop_frames && !value.packets;
         const auto loop_end=value.loop_start+value.loop_frames;
@@ -868,29 +1073,27 @@ void Audio::mix_bins(std::span<float> output,unsigned frame_count) {
             }
         };
         if(looping) wrap();
-        for(;count<frame_count;++count) {
+        for(;count<count_limit;++count) {
             if(value.packets) {if(!next_packet(value)) break;}
             else if(value.cursor>=value.play_frames) break;
             const auto first=static_cast<std::uint32_t>(value.cursor);
-            auto second=first+1;
-            if(looping && second>=loop_end) second=value.loop_start;
-            else second=std::min(second,value.play_frames-1);
-            const auto blend=static_cast<float>(value.cursor-first);
-            const auto a=sample(value,value.play_start+first);auto b=sample(value,value.play_start+second);
-            if(value.packets && first+1==value.play_frames) {
-                const auto& packets=*value.packets;
-                if(packets.done+1<packets.count) {
-                    const auto saved=value.source;value.source=packets.slots[(packets.head+packets.done+1)%packets.slots.size()].data;
-                    value.cached_block=UINT32_MAX;b=sample(value,0);value.source=saved;value.cached_block=UINT32_MAX;
-                }
-            }
-            for(unsigned channel=0;channel<channels;++channel) samples[count][channel]=a[channel]+(b[channel]-a[channel])*blend;
-            value.cursor+=value.step*value.spatial_pitch;
+            const auto fraction=static_cast<float>(value.cursor-first);
+            value.cursor+=std::floor(step*65536+0.5)/65536;
+            samples[count]=resample(value,first,fraction);
+            step*=ratio;
             if(looping) wrap();
         }
+        value.previous_step=count==32?target:step;
         mix_voice(value,std::span(samples).first(count),output,frame_count);
-        if(value.packets) {if(value.playing) next_packet(value);}
-        else if(!looping && value.cursor>=value.play_frames){value.cursor=value.play_frames;value.playing=false;publish_status(value);}
+        if(value.packets) {
+            // Retire the last block only after its filters have consumed it.
+            if(!value.playing || !next_packet(value)) {
+                if(value.packets->discontinuous) flush_packets(value,1);
+                else publish_status(value);
+            }
+        }
+        else if(!looping && value.cursor>=value.play_frames) {value.cursor=value.play_frames;stop_voice(value,0);}
+        if(due) finish_stop();
         publish_position(value);
     }
     for(unsigned id=0;id<voices_.size();++id) {
@@ -934,6 +1137,12 @@ void Audio::effects(const EffectsImage& image,std::uint32_t reverb_index) {
     for(unsigned i=0;i<replacement->count;++i) run_effect(replacement->state,i);
     StreamLock lock(stream_);apply_controls();effects_.swap(replacement);
 }
+void Audio::smooth_effects(bool enabled) {
+    if(smooth_effects_==enabled) return;
+    StreamLock lock(stream_);apply_controls();
+    smooth_effects_=enabled;
+    if(!enabled && effects_) effects_->state.coefficient_remaining.fill(0);
+}
 void Audio::effect_data(std::uint32_t offset,std::span<std::byte> destination) {
     StreamLock lock(stream_);apply_controls();
     if(!effects_ || offset>effects_->state.x.size()*4 || destination.size()>effects_->state.x.size()*4-offset)
@@ -960,7 +1169,7 @@ void Audio::effect_data(std::uint32_t offset,std::span<const std::byte> source,b
         return;
     }
     StreamLock lock(stream_);apply_controls();auto& effect=*effects_;
-    const bool continuous=std::ranges::any_of(voices_,[](const Voice& value){return value.used && value.playing;});
+    const bool continuous=smooth_effects_ && std::ranges::any_of(voices_,[](const Voice& value){return value.used && value.playing;});
     while(!source.empty()) {
         const auto size=std::min<std::size_t>(4-offset%4,source.size());
         auto value=effect.state.load(offset/4);
@@ -977,7 +1186,7 @@ void Audio::commit_effects() {
     for(auto offset=effect.dirty_first;offset<effect.dirty_end;offset+=4)
         count+=effect.dirty[offset] || effect.dirty[offset+1] || effect.dirty[offset+2] || effect.dirty[offset+3];
     if(!count) {effect.dirty_first=0x6000;effect.dirty_end=0;return;}
-    const bool continuous=std::ranges::any_of(statuses_,[](const auto& value){return (value.load(std::memory_order_relaxed)&1)!=0;});
+    const bool continuous=smooth_effects_ && std::ranges::any_of(statuses_,[](const auto& value){return (value.load(std::memory_order_relaxed)&1)!=0;});
     const bool queued=count<=ControlQueue::capacity;
     const auto at=queued?reserve_controls(count):0;
     std::optional<StreamLock> lock;
@@ -987,7 +1196,7 @@ void Audio::commit_effects() {
         unsigned mask=0;for(unsigned i=0;i<4;++i) if(effect.dirty[offset+i]) mask|=1U<<i;
         if(!mask) continue;
         std::uint32_t value;std::memcpy(&value,effect.pending.data()+offset,4);mask|=continuous?16U:0U;
-        if(queued) controls_->values[(at+index++)&ControlQueue::mask]={.id=offset/4,.kind=ControlQueue::effect_parameter,.hz=value,.mask=mask};
+        if(queued) controls_->values[(at+index++)&ControlQueue::mask]={.id=offset/4,.kind=ControlQueue::effect_parameter,.word=value,.mask=mask};
         else effect_parameter(offset/4,value,mask);
     }
     effect.dirty.reset();effect.dirty_first=0x6000;effect.dirty_end=0;
@@ -1011,7 +1220,7 @@ void Audio::effect_x(std::uint32_t offset,unsigned size,std::uint32_t value) {
     const auto mask=size==4?0xFFFFFFFFU:(1U<<(size*8))-1,shift=offset%4*8;
     auto& state=effects_->state;
     state.parameter(offset/4,(state.load(offset/4)&~(mask<<shift))|((value&mask)<<shift),
-        std::ranges::any_of(voices_,[](const Voice& voice){return voice.used && voice.playing;}));
+        smooth_effects_ && std::ranges::any_of(voices_,[](const Voice& voice){return voice.used && voice.playing;}));
 }
 std::uint32_t Audio::effect_scratch(std::uint32_t offset,unsigned size) {
     StreamLock lock(stream_);apply_controls();
@@ -1115,6 +1324,11 @@ std::string check_audio(const std::filesystem::path& effects_path,const std::fil
     audio.region(cursor,true,6,20);audio.position(cursor,10);audio.play(cursor,true);
     positions=audio.positions(cursor);require(positions.play==10 && positions.write==20);
     audio.stop(cursor);positions=audio.positions(cursor);require(positions.play==10 && positions.write==10);audio.release(cursor);
+    const auto rate=audio.create(pcm);audio.data(rate,silence);
+    audio.frequency(rate,44100);audio.play(rate,true);audio.mix(bound_mix);
+    require(std::abs(audio.voice(rate).step-std::exp2(-501./4096))<1e-12);
+    audio.frequency(rate,0);audio.mix(bound_mix);require(audio.voice(rate).step==1);
+    audio.release(rate);
     const auto compressed_cursor=audio.create(stereo_adpcm);const std::array<std::byte,216> compressed_silence{};
     audio.data(compressed_cursor,compressed_silence);audio.play(compressed_cursor,false);
     positions=audio.positions(compressed_cursor);require(positions.play==0 && positions.write==72);audio.release(compressed_cursor);
@@ -1126,7 +1340,9 @@ std::string check_audio(const std::filesystem::path& effects_path,const std::fil
     audio.route(source,0);audio.volume(source,0);audio.region(source,true,2,4);audio.position(source,0);audio.play(source,true);
     std::array<float,12> looped{};audio.mix(looped);require(looped[0]==0.25f && looped[2]==-0.25f && looped[4]==0.5f && looped[6]==-0.25f && looped[10]==-0.25f);
     audio.stop(source);audio.region(source,false,0,8);audio.position(source,0);audio.frequency(source,24000);audio.play(source,false);audio.mix(mixed);
-    require(mixed[0]==0.25f && mixed[2]==0 && audio.position(source)==4);
+    // Half a sample into the four-frame source, the middle samples cancel.
+    // The remaining nonzero weights are -245 and 49 over 2048.
+    require(mixed[0]==0.25f && mixed[2]==-147.f/2048 && audio.position(source)==4);
     rejected=false;try{audio.route(bus,source);audio.route(source,bus);}catch(const std::exception&){rejected=true;}require(rejected);
     audio.route(bus,0);audio.route(source,0);audio.stop(source);audio.frequency(source,48000);audio.position(source,0);
     const std::array<MixBin,1> right_only{{{1,-2000}}};audio.mixbins(source,right_only);audio.headroom(source,2000);
@@ -1143,7 +1359,9 @@ std::string check_audio(const std::filesystem::path& effects_path,const std::fil
     Audio distance(false);const auto emitter=distance.create(pcm);distance.data(emitter,bytes);distance.play(emitter,true);
     distance.spatial(emitter,{.gain=0.5f});distance.mix(mixed);require(mixed[0]==0.125f && mixed[1]==0.125f);
     distance.position(emitter,0);distance.spatial(emitter,{.pan={0,1}});distance.mix(mixed);require(mixed[0]==0 && mixed[1]==0.25f);
-    distance.position(emitter,0);distance.spatial(emitter,{.pitch=0.5});distance.mix(mixed);require(mixed[0]==0.25f && mixed[2]==0);
+    distance.position(emitter,0);distance.spatial(emitter,{.pitch=0.5});distance.mix(mixed);
+    // The final -5/2048 tap already reaches the next iteration of the loop.
+    require(mixed[0]==0.25f && mixed[2]==(-147.f-5*0.25f)/2048);
     rejected=false;try{distance.spatial(emitter,{.gain=-1});}catch(const std::exception&){rejected=true;}require(rejected);
     auto spatial_group=std::make_unique<Audio>(false);
     const std::array spatial_ids{spatial_group->create(pcm),spatial_group->create(pcm)};
@@ -1194,7 +1412,7 @@ std::string check_audio(const std::filesystem::path& effects_path,const std::fil
         std::array<AudioCompletion,2> completed{};require(queued->completed(stream,completed)==2);
         require(completed[0].token==11 && completed[1].token==22 && completed[0].bytes==half && !completed[0].status && !completed[1].status);
         require((queued->packet_status(stream)&0x40001)==0x40001);
-        queued->discontinuity(stream);require(queued->packet_status(stream)==1);
+        queued->pause(stream,1);queued->discontinuity(stream);require(queued->packet_status(stream)==1);
         require(queued->packet(stream,packet_bytes.first(half),44));queued->pause(stream,1);queued->mix(actual);
         require(std::ranges::all_of(actual,[](float value){return value==0;}) && (queued->packet_status(stream)&0x20000));
         queued->pause(stream,0);queued->mix(std::span(actual).first(2));queued->flush(stream);
@@ -1241,6 +1459,30 @@ std::string check_audio(const std::filesystem::path& effects_path,const std::fil
         bool equal=true;for(unsigned i=0;i<reference.size();++i)
             equal&=std::bit_cast<std::int16_t>(u16(replayed,i*2))==static_cast<std::int16_t>(std::clamp(reference[i]*32768.f,-32768.f,32767.f));
         require(equal);
+        // Feed both mixers the same live commit. A partially delivered block
+        // is already rendered. The next DSP block must use the new gain.
+        // P:79..7D adds the dry signal at eight times its input level. Mute
+        // that path so clipping cannot hide the change in the processed path.
+        scene.effect_x(0xB8*4,4,0);
+        const auto before=scene.snapshot();replay->restore(*before);replay->smooth_effects(true);
+        const std::array<std::uint32_t,1> gain{0};
+        for(auto* mixer:{&scene,replay.get()}) {
+            mixer->effect_data(0xBB*4,std::as_bytes(std::span(gain)),true);
+            require(mixer->effect_x(0xBB*4,4)==parameters[8]);
+            mixer->commit_effects();require(mixer->effect_x(0xBB*4,4)==gain[0]);
+        }
+        const auto words=compiled_effect_coefficients();
+        const auto index=static_cast<unsigned>(std::ranges::find(words,0xBB)-words.begin());
+        require(index<words.size() && scene.effects_->state.coefficient(index)==gain[0] &&
+            replay->effects_->state.coefficient(index)==parameters[8]);
+        scene.mix(reference);replay->mix(captured);
+        require(reference==captured);
+        const auto processed=[](const Audio& a){return std::span(a.effects_->state.x).subspan(0xDC0,32);};
+        require(!std::ranges::equal(processed(scene),processed(*replay)));
+        scene.mix(reference);replay->mix(captured);require(reference!=captured);
+        replay->smooth_effects(false);
+        for(auto* mixer:{&scene,replay.get()})
+            require(std::ranges::all_of(mixer->effects_->state.coefficient_remaining,[](auto count){return count==0;}));
     }
     audio.performance(true);audio.mix(mixed);
     const auto recorded=audio.performance();require(recorded.batches==1 && recorded.mix_ns>0);

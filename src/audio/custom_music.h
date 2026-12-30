@@ -12,10 +12,12 @@ struct MusicImportProgress {
     bool finished=false,succeeded=false;
     std::string file,message;
 };
-// Import once, outside gameplay. The original Xbox code reads the resulting
-// catalogue and WMA files through the normal native file services.
+// The Xbox catalogue has 100 soundtrack slots, each with 84 six-song
+// group references and a limit of 500 songs. Import runs outside gameplay.
+inline constexpr unsigned max_soundtracks=100,songs_per_soundtrack=500;
 unsigned import_custom_music(const std::filesystem::path& source,const std::filesystem::path& destination,
     const std::function<bool(unsigned,unsigned,std::string_view)>& progress={});
+// Total number of songs across the imported soundtracks.
 unsigned custom_music_count(const std::filesystem::path& directory);
 class MusicImport {
 public:

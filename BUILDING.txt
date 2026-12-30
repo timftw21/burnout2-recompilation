@@ -780,8 +780,8 @@ Audio checks exercise the shared PCM/Xbox ADPCM decoder and mixer without a game
 or sound device. Native SDL3 playback supports buffers, loops, gain, frequency and
 output routing. All five original DSP programs compile ahead of time into native
 C++ functions (1754 instructions), with real delay-buffer transfers and shared
-SDL3 processing. Sixty-five offline effects checks and sixty-five audio checks pass,
-including all 32 mix bins, headroom and replacement of the native effects image.
+SDL3 processing. The offline effects and audio checks cover all 32 mix bins,
+headroom, effect timing and replacement of the native effects image.
 Play and write positions follow the original codec-block lead and loop wrapping;
 play-region changes reset the loop region and normalize zero lengths.
 Music checks open twelve included soundtrack files through the original compiled WMA
@@ -795,22 +795,19 @@ updates wait for commit; they do not enter private MCPX hardware paths or overwr
 the game's sample memory. Seven additional effect cases cover those operations.
 3D geometry, distance curves, cones and Doppler use the original compiled SDK
 calculators, including environmental direct/room attenuation and low-pass
-coefficients. Native room sends feed the original reverb program. Native stereo
-placement consumes their angles and keeps total stereo power constant.
-FXIN voices return processed samples through
-their own volume, 3D placement and room sends; both DSP mix-buffer windows share
-one backing buffer. HRTF filtering, environmental listener changes,
-stream packets and scene audio parity remain
-incomplete. Source and listener
-settings support immediate application and explicit deferred commits.
+coefficients. Native room sends feed the original reverb program. When the game
+requests full HRTF, the mixer applies the original per-ear filters and delays.
+FXIN voices return processed samples through their own volume, 3D placement
+and room sends. Both DSP mix-buffer windows share one backing buffer.
+Source and listener settings support immediate application and deferred commits.
+Scene audio, speaker layouts and timing under load still need comparison.
 The optional audio-check output verifies capture/replay against uninterrupted
 playback, including saved DSP history and a partially consumed output block.
 The optional spatial-check output compares all six native listener setters with
 the original SDK's software-only setters and checks immediate/deferred commits.
 Both require fresh output directories and open no audio device.
-The binding check passes 74 cases, including six original listener setters; the
-capture roundtrip brings the optional audio check to 67 cases. Correct listener bindings
-keep position, velocity, distance, rolloff and Doppler separate across all SFX.
+The binding check covers ear routing, pitch rounding and timed stops and
+flushes. The audio check compares a live gain change with smoothing off and on.
 Use --inspect-effects XBE IMAGE OUTPUT_DIRECTORY to decode bounded Xbox effects
 images through the original SDK's compiled routines without booting. It exports
 each DSP program and its descriptor for research and checks the native image
@@ -1023,10 +1020,14 @@ higher refresh rates, including pause and slow motion.
 Audio controls master volume and mute through SDL3's output gain. Turn on
 "Mute when the window is inactive" to silence the game while using another
 window. Playback keeps its place and the selected volume returns when you
-switch back. Browse for a music folder and choose Import music to make its
-songs available in the original Music Selection menu. Each import replaces
-the collection with up to 500 files from that folder, without scanning
-subfolders. Folder and file names provide the collection and song names.
+switch back. "Smooth effect changes" is off by default. The next sound processing
+block uses the committed values. Turn it on to blend changes to seven effect
+controls over about 17 ms to reduce clicks.
+Browse for a music folder and choose Import music to make its songs available
+in the original Music Selection menu. Each import replaces the catalogue with
+files from that folder, without scanning subfolders. The folder and file names
+provide the soundtrack and song names. Folders with more than 500 songs split
+into numbered soundtracks of up to 500 songs each, with room for 100 soundtracks.
 MP3, WAV, WMA, FLAC, M4A and AAC are supported
 through Windows Media Foundation; missing media components need the Media Feature
 Pack. The originals are read only, and cancellation preserves the previous cache.
@@ -1044,8 +1045,9 @@ Command-line import uses the same implementation:
 --check-custom-music requires a fresh output directory. It generates seven short
 tones and verifies import, Unicode names, catalogue group boundaries, cancelled
 replacement and playback through the original compiled soundtrack APIs and WMA
-decoder. It decodes the complete first song and compares the result with its
-catalogue duration, retaining only packet statistics. An optional final
+decoder. It opens every listed song, compares the first song's full decoded
+duration with the catalogue entry and checks that the game found all soundtracks.
+It retains only packet statistics for the decoded song. An optional final
 CACHE_DIRECTORY argument checks an existing imported library read-only instead
 of generating fixtures. Import preserves recording levels; built-in and imported
 music share the native volume and headroom controls. The user confirmed in-game

@@ -16,6 +16,7 @@ struct GameSettings {
     unsigned camera_fov=100;
     bool loop_track=false;
     unsigned resolution_scale=1;
+    bool smooth_effects=false;
 };
 struct XboxHost {
     Renderer* renderer=nullptr;
@@ -32,6 +33,7 @@ struct XboxHost {
     bool motion_blur=true;
     bool skip_intro=false,fast_load=false,clean_hud=false;
     bool audio_output=true;
+    bool smooth_effects=false;
     unsigned draw_distance=1;
     unsigned camera_fov=100;
     unsigned resolution_scale=1;

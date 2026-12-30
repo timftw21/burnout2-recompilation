@@ -77,7 +77,7 @@ std::array<std::byte,0x220> Spatial::reverb(std::span<const std::byte> state) {
     std::array<std::byte,0x220> result;std::memcpy(result.data(),memory_.access(points,result.size()),result.size());return result;
 }
 SpatialResult Spatial::calculate(const SpatialListener& value,const SpatialParameters& parameters,std::span<const std::byte> curve,
-                                 const EnvironmentParameters* environment,bool mute_at_max) {
+                                 const EnvironmentParameters* environment,bool mute_at_max,bool center_send,bool full_hrtf) {
     validate(parameters);
     if(environment) validate(*environment);
     if(curve.size()%4 || curve.size()>4096) throw std::runtime_error("Invalid 3D audio distance curve size");
@@ -111,7 +111,7 @@ SpatialResult Spatial::calculate(const SpatialListener& value,const SpatialParam
     if(!curve.empty()) std::memcpy(memory_.access(points,curve.size()),curve.data(),curve.size());
     memory_.store<std::uint32_t>(source+0x50,curve.empty()?0:points);
     memory_.store<std::uint32_t>(source+0x54,static_cast<std::uint32_t>(curve.size()/4));
-    memory_.store<std::uint32_t>(source+0x58,mute_at_max?4U:0U);
+    memory_.store<std::uint32_t>(source+0x58,(mute_at_max?4U:0U)|(center_send?2U:0U));
     if(environment) {
         memory_.store<std::uint32_t>(listener+0x84,UINT32_MAX);
         std::memcpy(memory_.access(listener+0x88,48),environment_listener_.data(),48);
@@ -133,13 +133,23 @@ SpatialResult Spatial::calculate(const SpatialListener& value,const SpatialParam
     // Original 232FED combines +0Ch/+14h for bins 6/7 and uses +10h for
     // bins 8/9. +18h belongs to the centre speaker, not the rear pair.
     result.front_back={amplitude(std::int64_t(level(0x0C))+level(0x14)),amplitude(level(0x10))};
+    result.center=amplitude(std::int64_t(level(0x0C))+level(0x18));
     if(environment) for(unsigned i=0;i<2;++i) {
         result.environment_gain[i]=amplitude(std::bit_cast<std::int32_t>(memory_.load<std::uint32_t>(output+0x1C+i*4)));
         const auto coefficient=memory_.load<std::uint32_t>(output+0x30+i*4);
         if(coefficient>65535) throw std::runtime_error("Invalid original environmental audio filter coefficient");
         result.environment_pole[i]=coefficient/65536.0f;
     }
-    if(parameters[15]!=2) {
+    if(full_hrtf) {
+        // 233711 selects a pair from the game's full-quality filter bank.
+        // The stereo speaker profile leaves the rear hemisphere unfolded.
+        if(parameters[15]!=2)
+            call(0x00230631,{memory_.load<std::uint32_t>(output+0x28),memory_.load<std::uint32_t>(output+0x2C),0,points});
+        for(unsigned ear=0;ear<2;++ear) {
+            const auto record=parameters[15]==2?0x0024A4E8U:memory_.load<std::uint32_t>(points+ear*4);
+            std::memcpy(result.ears[ear].data(),memory_.access(record,32),32);
+        }
+    } else if(parameters[15]!=2) {
         const auto pan=std::clamp(std::sin(result.angles[0]*std::numbers::pi_v<float>/180),-1.0f,1.0f);
         // Keep total stereo power constant as a source moves. The previous
         // stronger-channel normalization added up to 3 dB at the centre.
@@ -159,7 +169,7 @@ std::string check_spatial(const std::filesystem::path& executable,const std::fil
     set(11,1);set(13,5);set(14,100);set(16,1);set(17,1);set(18,1);
     SpatialListener listener_value;unsigned checks=0;
     const auto require=[&](bool condition){++checks;if(!condition) throw std::runtime_error("Original 3D audio check failed at case "+std::to_string(checks));};
-    auto result=spatial.calculate(listener_value,parameters,{});require(result.gain==1 && result.pitch==1 && result.distance==0 && result.pan==std::array<float,2>{std::sqrt(0.5f),std::sqrt(0.5f)} &&
+    auto result=spatial.calculate(listener_value,parameters,{});require(result.gain==1 && result.pitch==1 && result.distance==0 && result.ears[0]==result.ears[1] &&
         std::abs(result.front_back[0]-0.5f)<0.0001f && result.front_back[1]==0);
     set(3,10);result=spatial.calculate(listener_value,parameters,{});require(result.distance==10 && result.gain<1 && result.gain>0);
     const std::array<float,1> unity{1};result=spatial.calculate(listener_value,parameters,std::as_bytes(std::span(unity)));require(result.gain==1);
@@ -169,7 +179,8 @@ std::string check_spatial(const std::filesystem::path& executable,const std::fil
     parameters[15]=2;result=spatial.calculate(listener_value,parameters,std::as_bytes(std::span(descending)));require(result.gain==1 && result.pitch==1 && result.pan[0]==1 && result.pan[1]==1);
     parameters[15]=0;set(3,0);set(1,10);result=spatial.calculate(listener_value,parameters,std::as_bytes(std::span(unity)));
     const auto right=result;set(1,-10);const auto left=spatial.calculate(listener_value,parameters,std::as_bytes(std::span(unity)));
-    require(right.pan[1]>right.pan[0] && left.pan[0]>left.pan[1]);
+    require(right.ears[0]==left.ears[1] && right.ears[1]==left.ears[0] &&
+        right.ears[0][31]==30 && right.ears[1][31]==0);
     EnvironmentParameters environment{};environment[0]=std::bit_cast<std::uint32_t>(std::int32_t(-2000));
     environment[2]=std::bit_cast<std::uint32_t>(std::int32_t(-1000));
     result=spatial.calculate(listener_value,parameters,std::as_bytes(std::span(unity)),&environment);
@@ -190,7 +201,7 @@ std::string check_spatial(const std::filesystem::path& executable,const std::fil
         const auto curve=std::as_bytes(std::span(descending));
         const auto expected=fresh.calculate(value,parameters,curve,with_environment?&environment:nullptr,mute);
         const auto actual=spatial.calculate(value,parameters,curve,with_environment?&environment:nullptr,mute);
-        require(actual.gain==expected.gain && actual.pan==expected.pan && actual.front_back==expected.front_back &&
+        require(actual.gain==expected.gain && actual.ears==expected.ears && actual.center==expected.center && actual.pan==expected.pan && actual.front_back==expected.front_back &&
             actual.environment_gain==expected.environment_gain && actual.environment_pole==expected.environment_pole &&
             actual.pitch==expected.pitch && actual.distance==expected.distance && actual.angles==expected.angles && actual.adjustments==expected.adjustments);
     };

@@ -159,18 +159,17 @@ struct Xbox::State {
     std::unique_ptr<Audio> audio;
     float output_gain=1;
     std::unique_ptr<Spatial> audio_spatial;
-    struct AudioBuffer {
-        std::uint32_t raw,descriptor,voice,identifier;AudioFormat format;
+    struct AudioVoice {
+        std::uint32_t raw=0,descriptor=0,voice=0,identifier=0;AudioFormat format;
         std::uint32_t flags=0,input_bin=UINT32_MAX;
         SpatialParameters spatial{},deferred_spatial{};
         EnvironmentParameters environment{},deferred_environment{};
         std::uint32_t curve=0,curve_count=0,deferred_curve=0,deferred_curve_count=0;
-        bool has_spatial=false,pending_spatial=false,pending_curve=false,pending_environment=false;
+        bool has_spatial=false,center_send=false,pending_spatial=false,pending_curve=false,pending_environment=false;
     };
-    std::map<std::uint32_t,AudioBuffer> audio_buffers;
-    struct AudioStream {
-        std::uint32_t raw=0,descriptor=0,identifier=0,callback=0,context=0;
-        AudioFormat format;
+    std::map<std::uint32_t,AudioVoice> audio_buffers;
+    struct AudioStream : AudioVoice {
+        std::uint32_t callback=0,context=0;
         std::vector<std::array<std::uint32_t,6>> packets;
         std::uint64_t submitted=0,completed=0;
     };
@@ -674,14 +673,15 @@ struct Xbox::State {
         for(unsigned i=0;i<watched_addresses.size();++i) if(watched_addresses[i] &&
             (watched_addresses[i]&0x0FFFFFFF)==(address&0x0FFFFFFF)) diagnostic_watch(i,memory.access(address,1));
     }
+    static std::uint64_t interval_ticks(std::int64_t interval) {
+        if(interval<=0) return 0U-static_cast<std::uint64_t>(interval);
+        FILETIME time; GetSystemTimeAsFileTime(&time);
+        const auto current_time=(static_cast<std::uint64_t>(time.dwHighDateTime)<<32)|time.dwLowDateTime;
+        return static_cast<std::uint64_t>(interval)>current_time?interval-current_time:0;
+    }
     std::chrono::steady_clock::time_point due_time(std::int64_t interval) {
         const auto now=std::chrono::steady_clock::now();
-        std::uint64_t ticks;
-        if(interval>0) {
-            FILETIME time; GetSystemTimeAsFileTime(&time);
-            const auto current_time=(static_cast<std::uint64_t>(time.dwHighDateTime)<<32)|time.dwLowDateTime;
-            ticks=static_cast<std::uint64_t>(interval)>current_time?interval-current_time:0;
-        } else ticks=0U-static_cast<std::uint64_t>(interval);
+        const auto ticks=interval_ticks(interval);
         const auto available=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::time_point::max()-now).count();
         return ticks>static_cast<std::uint64_t>(available)/100?std::chrono::steady_clock::time_point::max():
             now+std::chrono::nanoseconds(static_cast<std::int64_t>(ticks*100));
@@ -1066,7 +1066,10 @@ struct Xbox::State {
         if(result.tag==0x69) result.samples_per_block=memory.load<std::uint16_t>(address+18);
         return result;
     }
-    void audio_mixbins(std::uint32_t identifier,std::uint32_t address,bool volumes_only=false) {
+    void audio_mixbins(AudioVoice& voice,std::uint32_t address,bool volumes_only=false) {
+        const auto identifier=voice.identifier;
+        // 22DA0E loads the five default 3D routes from the title itself.
+        if(!address && !volumes_only && (voice.flags&0x10)) address=0x00237CC4;
         if(!address) {
             if(volumes_only) throw std::runtime_error("Audio mix-bin volume pointer is null");
             constexpr std::array<MixBin,2> defaults{{{0,0},{1,0}}};audio->mixbins(identifier,defaults);return;
@@ -1076,16 +1079,45 @@ struct Xbox::State {
         std::array<MixBin,32> bins{};
         for(unsigned i=0;i<count;++i) bins[i]={memory.load<std::uint32_t>(pairs+i*8),std::bit_cast<std::int32_t>(memory.load<std::uint32_t>(pairs+i*8+4))};
         audio->mixbins(identifier,std::span(bins).first(count),volumes_only);
+        if(!volumes_only && (voice.flags&0x10)) {
+            const bool center=count>=5 && bins[4].bin==2;
+            if(voice.center_send!=center) {voice.center_send=center;update_spatial(voice);}
+        }
     }
-    SpatialResult spatial_result(const AudioBuffer& buffer) {
+    void store_voice_format(const AudioVoice& voice) {
+        // 22FE4E / 22FE77 write the compressed descriptor and 22EAA5
+        // initializes the same pitch field later modified by 22C6EA.
+        const auto body=voice.descriptor;
+        const auto& format=voice.format;
+        memory.store<std::uint16_t>(body+0x0C,format.tag);
+        memory.store<std::uint8_t>(body+0x0E,static_cast<std::uint8_t>(format.channels));
+        memory.store<std::uint8_t>(body+0x0F,static_cast<std::uint8_t>(format.bits));
+        memory.store<std::uint32_t>(body+0x10,format.rate);
+        memory.store<std::uint32_t>(body+0x14,format.block_align);
+        memory.store<std::uint32_t>(body+0x18,std::bit_cast<std::uint32_t>(format.pitch()));
+    }
+    void initialize_voice(AudioVoice& voice,std::uint32_t bins) {
+        store_voice_format(voice);
+        audio->headroom(voice.identifier,(voice.flags&0x182010U)?0:600);
+        if(bins || (voice.flags&0x10)) audio_mixbins(voice,bins);
+        if(!(voice.flags&0x10)) return;
+        // Shared stream and buffer constructor, 22F0B3.
+        voice.spatial[0]=76;
+        std::memcpy(voice.spatial.data()+1,memory.access(0x00237C74,72),72);
+        std::memcpy(voice.environment.data(),memory.access(0x00237C48,36),36);
+        voice.deferred_spatial=voice.spatial;voice.deferred_environment=voice.environment;
+        voice.has_spatial=true;update_spatial(voice);
+    }
+    SpatialResult spatial_result(const AudioVoice& buffer) {
         if(!audio_spatial) audio_spatial=std::make_unique<Spatial>(memory);
         const auto curve=buffer.curve_count?std::span(static_cast<const std::byte*>(memory.access(buffer.curve,buffer.curve_count*4)),buffer.curve_count*4):std::span<const std::byte>{};
-        return audio_spatial->calculate(audio_listener,buffer.spatial,curve,&buffer.environment,(buffer.flags&0x20000)!=0);
+        return audio_spatial->calculate(audio_listener,buffer.spatial,curve,&buffer.environment,
+            (buffer.flags&0x20000)!=0,buffer.center_send,audio_full_hrtf);
     }
-    void update_spatial(AudioBuffer& buffer) {
+    void update_spatial(AudioVoice& buffer) {
         if(buffer.has_spatial) audio->spatial(buffer.identifier,spatial_result(buffer));
     }
-    void update_spatial(std::span<AudioBuffer*> buffers) {
+    void update_spatial(std::span<AudioVoice*> buffers) {
         std::array<std::uint32_t,256> ids;std::array<SpatialResult,256> values;
         unsigned count=0;
         for(const auto* buffer:buffers) if(buffer->has_spatial) {
@@ -1093,6 +1125,12 @@ struct Xbox::State {
             ids[count]=buffer->identifier;values[count++]=spatial_result(*buffer);
         }
         audio->spatial(std::span(ids).first(count),std::span(values).first(count));
+    }
+    void refresh_spatial() {
+        std::array<AudioVoice*,256> voices;unsigned count=0;
+        for(auto& [object,buffer]:audio_buffers) if(buffer.has_spatial) voices[count++]=&buffer;
+        for(auto& [object,stream]:audio_streams) if(stream.has_spatial) voices[count++]=&stream;
+        update_spatial(std::span(voices).first(count));
     }
     static void copy_listener(SpatialListener& destination,const SpatialListener& source,unsigned fields) {
         if(fields&1) destination.position=source.position;
@@ -1133,7 +1171,7 @@ struct Xbox::State {
         copy_listener(audio_listener,audio_deferred_listener,audio_pending_listener);
         const bool listener_changed=listener_pending && listener_needs_update(previous_listener);
         audio_pending_listener=0;
-        std::array<AudioBuffer*,256> changed_buffers;unsigned count=0;
+        std::array<AudioVoice*,256> changed_buffers;unsigned count=0;
         for(auto& [object,buffer]:audio_buffers) {
             const bool changed=listener_changed || environment_changed || buffer.pending_spatial || buffer.pending_curve || buffer.pending_environment;
             if(buffer.pending_spatial) {buffer.spatial=buffer.deferred_spatial;buffer.has_spatial=true;buffer.pending_spatial=false;}
@@ -1141,6 +1179,8 @@ struct Xbox::State {
             if(buffer.pending_environment) {buffer.environment=buffer.deferred_environment;buffer.pending_environment=false;}
             if(changed) changed_buffers[count++]=&buffer;
         }
+        if(listener_changed || environment_changed)
+            for(auto& [object,stream]:audio_streams) if(stream.has_spatial) changed_buffers[count++]=&stream;
         update_spatial(std::span(changed_buffers).first(count));
     }
     void publish_audio_packets(Cpu& cpu,std::uint32_t object) {
@@ -1200,17 +1240,24 @@ struct Xbox::State {
         memory.store<std::uint32_t>(descriptor+0xB0,output);
         if(previous) release_audio_buffer(previous+28);
     }
+    std::uint64_t audio_delay(Cpu& cpu) {
+        // 23155B uses signed 100 ns system deadlines. Negative values
+        // are relative. Round up so a command never fires a sample early.
+        const auto time=std::uint64_t(argument(cpu,1))|(std::uint64_t(argument(cpu,2))<<32);
+        const auto ticks=interval_ticks(std::bit_cast<std::int64_t>(time));
+        return ticks/10000000*48000+(ticks%10000000*48000+9999999)/10000000;
+    }
     bool audio_stream_api(Cpu& cpu,std::uint32_t address) {
         if(address==0x0022F90E) {
             if(argument(cpu,0)!=audio_device || argument(cpu,3)) throw NativeBoundary(address,"invalid sound-stream device or aggregation");
             const auto descriptor=argument(cpu,1),output=argument(cpu,2);
             memory.access(descriptor,24);memory.store<std::uint32_t>(output,0);
             const auto flags=memory.load<std::uint32_t>(descriptor),capacity=memory.load<std::uint32_t>(descriptor+4);
-            if(flags&0x10) throw NativeBoundary(address,"3D packet audio streams are unsupported");
             const auto format=audio_format(memory.load<std::uint32_t>(descriptor+8));
             if(!capacity || capacity>256) {finish(cpu,16,0x88780032U);return true;}
-            const auto identifier=audio->create(format);audio->packets(identifier,capacity);audio->headroom(identifier,600);
-            if(const auto bins=memory.load<std::uint32_t>(descriptor+20)) audio_mixbins(identifier,bins);
+            const auto identifier=audio->create(format,AudioBus::none,UINT32_MAX,flags);
+            if(!identifier) {finish(cpu,16,0x88780032U);return true;}
+            audio->packets(identifier,capacity);
             const auto raw=allocate(page,page,true,PAGE_READWRITE);
             if(!raw) {audio->release(identifier);finish(cpu,16,0x8007000EU);return true;}
             const auto body=raw+64,voice=raw+320;
@@ -1218,9 +1265,9 @@ struct Xbox::State {
             memory.store<std::uint32_t>(raw+8,1);memory.store<std::uint32_t>(raw+0x10,voice);
             memory.store<std::uint32_t>(raw+0x14,body);memory.store<std::uint32_t>(raw+0x20,body);memory.store<std::uint32_t>(raw+0x24,voice);
             memory.store<std::uint32_t>(body,0x002C94B4);memory.store<std::uint32_t>(body+8,flags);
-            memory.store<std::uint32_t>(body+0x10,format.rate);memory.store<std::uint32_t>(body+0x14,format.block_align);
             memory.store<std::uint32_t>(body+0xB8,capacity);
             auto& stream=audio_streams[raw];stream.raw=raw;stream.descriptor=body;stream.identifier=identifier;stream.format=format;
+            stream.flags=flags;stream.voice=voice;initialize_voice(stream,memory.load<std::uint32_t>(descriptor+20));
             stream.callback=memory.load<std::uint32_t>(descriptor+12);stream.context=memory.load<std::uint32_t>(descriptor+16);
             stream.packets.resize(capacity);memory.store<std::uint32_t>(output,raw);finish(cpu,16,success);return true;
         }
@@ -1245,7 +1292,7 @@ struct Xbox::State {
             finish(cpu,4,references);return true;
         }
         case 0x0022CC59: {
-            const auto output=argument(cpu,1),lookahead=2*std::max<std::uint32_t>(stream.format.block_align,32*stream.format.channels*stream.format.bits/8);
+            const auto output=argument(cpu,1),lookahead=2*std::max<std::uint32_t>(stream.format.block_align,32*((stream.format.channels*stream.format.bits)>>3));
             memory.store<std::uint32_t>(output,5);memory.store<std::uint32_t>(output+4,stream.format.block_align);
             memory.store<std::uint32_t>(output+8,0);memory.store<std::uint32_t>(output+12,lookahead);
             finish(cpu,8,success);return true;
@@ -1269,10 +1316,8 @@ struct Xbox::State {
         case 0x0022CCC0:audio->discontinuity(stream.identifier);finish(cpu,4,success);return true;
         case 0x0022CD0D:case 0x0022CE71: {
             const auto flags=address==0x0022CE71?argument(cpu,3):0U;
-            if(flags && (argument(cpu,1) || argument(cpu,2)))
-                throw NativeBoundary(address,"scheduled stream flush is unsupported");
-            if(flags&~7U) throw NativeBoundary(address,"unsupported stream flush flags");
-            audio->flush(stream.identifier,flags);
+            if(flags&~7U) {finish(cpu,16,0x80004005U);return true;}
+            audio->flush(stream.identifier,flags,flags?audio_delay(cpu):0);
             // 22CE71 uses the asynchronous SDK path for nonzero flags.
             // Packet callbacks and events are then published by DoWork.
             if(!flags) publish_audio_packets(cpu,object);
@@ -1280,20 +1325,22 @@ struct Xbox::State {
         }
         case 0x0022CE20: {
             const auto mode=argument(cpu,1);
-            if(mode>3 || mode==2) throw NativeBoundary(address,"synchronized stream pause is unsupported");
-            audio->pause(stream.identifier,mode);finish(cpu,8,success);return true;
+            const auto result=mode>3?0x80004005U:audio->pause(stream.identifier,mode)?success:0x88780032U;
+            finish(cpu,8,result);return true;
         }
-        case 0x0022D48C:audio->pitch(stream.identifier,std::bit_cast<std::int32_t>(argument(cpu,1)));finish(cpu,8,success);return true;
+        case 0x0022D48C:
+            audio->pitch(stream.identifier,std::bit_cast<std::int32_t>(argument(cpu,1)));
+            memory.store<std::uint32_t>(stream.descriptor+0x18,argument(cpu,1));finish(cpu,8,success);return true;
         case 0x0022D4DE:audio->volume(stream.identifier,std::bit_cast<std::int32_t>(argument(cpu,1)));finish(cpu,8,success);return true;
         case 0x0022D626:audio->headroom(stream.identifier,argument(cpu,1));finish(cpu,8,success);return true;
-        case 0x0022D3F0:audio_mixbins(stream.identifier,argument(cpu,1),true);finish(cpu,8,success);return true;
-        case 0x0022E6E6:audio_mixbins(stream.identifier,argument(cpu,1));finish(cpu,8,success);return true;
+        case 0x0022D3F0:audio_mixbins(stream,argument(cpu,1),true);finish(cpu,8,success);return true;
+        case 0x0022E6E6:audio_mixbins(stream,argument(cpu,1));finish(cpu,8,success);return true;
         case 0x0022E694: {
             audio_output(stream.identifier,stream.descriptor,argument(cpu,1),address);finish(cpu,8,success);return true;
         }
         case 0x0022EF6B: {
             const auto format=audio_format(argument(cpu,1));audio->format(stream.identifier,format);stream.format=format;
-            memory.store<std::uint32_t>(stream.descriptor+0x10,format.rate);memory.store<std::uint32_t>(stream.descriptor+0x14,format.block_align);
+            store_voice_format(stream);
             finish(cpu,8,success);return true;
         }
         default:throw NativeBoundary(address,"unsupported native sound-stream method");
@@ -1347,7 +1394,7 @@ struct Xbox::State {
                 if(const auto error=audio->failure();!error.empty()) throw NativeBoundary(address,error);
                 for(const auto& [object,buffer]:audio_buffers) {
                     const auto status=audio->status(buffer.identifier);
-                    memory.store<std::uint16_t>(buffer.voice+18,static_cast<std::uint16_t>((status&1)?3:1));
+                    memory.store<std::uint16_t>(buffer.voice+18,static_cast<std::uint16_t>((status&2)?0x43:(status&1)?3:1));
                 }
                 for(auto item=audio_streams.begin();item!=audio_streams.end();) {
                     const auto object=item->first;publish_audio_packets(cpu,object);item=audio_streams.upper_bound(object);
@@ -1355,19 +1402,22 @@ struct Xbox::State {
             }
             finish(cpu,0);return;
         }
-        if(address==0x0022C131) {audio_full_hrtf=true;finish(cpu,0);return;}
+        if(address==0x0022C131) {
+            if(!audio_full_hrtf) {audio_full_hrtf=true;if(audio) refresh_spatial();}
+            finish(cpu,0);return;
+        }
         if(address==0x0022FC18) {
             if(argument(cpu,0) || argument(cpu,2)) throw NativeBoundary(address,"non-default audio device or aggregation is unsupported");
             if(!audio) {
                 audio=std::make_unique<Audio>(host.audio_output,output_gain);
+                audio->smooth_effects(host.smooth_effects);
                 if(host.performance && host.performance->active()) audio->performance(true);
-                // RenderWare 211634 reads the real 48 kHz processing counter.
-                // Preserve its original wraparound/time conversion, with native
-                // output progress rather than a fabricated hardware timestamp.
-                memory.map_io(0xFE80200C,4,audio.get(),
+                // 211634 reads XGSCNT. It counts samples in 32-frame blocks
+                // even between host callbacks. Capture clocks track actual mixes.
+                memory.map_io(0xFE80200C,4,this,
                     [](void* state,std::uint32_t offset,unsigned bytes) {
                         if(offset || bytes!=4) throw std::runtime_error("Invalid native audio sample-clock read");
-                        return static_cast<Audio*>(state)->sample_clock();
+                        return static_cast<std::uint32_t>(static_cast<State*>(state)->clock_ticks(1500)*32);
                     },
                     [](void*,std::uint32_t,unsigned,std::uint32_t){throw std::runtime_error("The native audio sample clock is read-only");});
             }
@@ -1402,9 +1452,7 @@ struct Xbox::State {
             Spatial::validate(parameters);audio_deferred_environment=parameters;audio_pending_environment=deferred!=0;
             if(!deferred) {
                 audio_environment=parameters;update_environment();
-                std::array<AudioBuffer*,256> buffers;unsigned count=0;
-                for(auto& [buffer_object,buffer]:audio_buffers) buffers[count++]=&buffer;
-                update_spatial(std::span(buffers).first(count));
+                refresh_spatial();
             }
             finish(cpu,12,success);return;
         }
@@ -1500,11 +1548,7 @@ struct Xbox::State {
             else {
                 copy_listener(audio_deferred_listener,audio_listener,field);
                 audio_pending_listener&=~field;
-                if(listener_needs_update(previous_listener)) {
-                    std::array<AudioBuffer*,256> buffers;unsigned count=0;
-                    for(auto& [buffer_object,buffer]:audio_buffers) buffers[count++]=&buffer;
-                    update_spatial(std::span(buffers).first(count));
-                }
+                if(listener_needs_update(previous_listener)) refresh_spatial();
             }
             finish(cpu,(count+2)*4,success);return;
         }
@@ -1517,13 +1561,8 @@ struct Xbox::State {
                 (flags&0x2000U)?AudioBus::submix:AudioBus::none;
             const auto input_bin=(flags&0x180000U)?memory.load<std::uint32_t>(descriptor+20):(flags&0x2000U)?31U:UINT32_MAX;
             const auto format=audio_format(bus!=AudioBus::none?0x00237B78U:memory.load<std::uint32_t>(descriptor+12));
-            const auto identifier=audio->create(format,bus,input_bin);
-            audio->headroom(identifier,(flags&0x182010U)?0:600);
-            if(const auto bins=memory.load<std::uint32_t>(descriptor+16)) audio_mixbins(identifier,bins);
-            else if(flags&0x10) {
-                constexpr std::array<MixBin,5> spatial_bins{{{6,0},{8,0},{7,0},{9,0},{10,0}}};
-                audio->mixbins(identifier,spatial_bins);
-            }
+            const auto identifier=audio->create(format,bus,input_bin,flags);
+            if(!identifier) {finish(cpu,16,0x88780032U);return;}
             const auto raw=allocate(page,page,true,PAGE_READWRITE);
             if(!raw) {audio->release(identifier);finish(cpu,16,0x8007000EU);return;}
             const auto public_object=raw+28,body=raw+64,voice=raw+320;
@@ -1537,14 +1576,8 @@ struct Xbox::State {
             memory.store<std::uint32_t>(body+0xBC,size);
             memory.store<std::uint32_t>(body+0xC4,size);memory.store<std::uint32_t>(body+0xCC,size);
             memory.store<std::uint16_t>(voice+18,1);
-            auto& buffer=audio_buffers.emplace(public_object,AudioBuffer{raw,body,voice,identifier,format,flags,input_bin}).first->second;
-            if(flags&0x10) {
-                buffer.spatial[0]=76;
-                std::memcpy(buffer.spatial.data()+1,memory.access(0x00237C74,72),72);
-                std::memcpy(buffer.environment.data(),memory.access(0x00237C48,36),36);
-                buffer.deferred_spatial=buffer.spatial;buffer.deferred_environment=buffer.environment;
-                buffer.has_spatial=true;update_spatial(buffer);
-            }
+            auto& buffer=audio_buffers.emplace(public_object,AudioVoice{raw,body,voice,identifier,format,flags,input_bin}).first->second;
+            initialize_voice(buffer,memory.load<std::uint32_t>(descriptor+16));
             if(size) {
                 std::vector<std::byte> initial(size);audio->data(identifier,initial);
             }
@@ -1567,13 +1600,19 @@ struct Xbox::State {
         }
         case 0x0022EF2F: {
             const auto format=audio_format(argument(cpu,1));audio->format(buffer.identifier,format);buffer.format=format;
+            store_voice_format(buffer);
             finish(cpu,8,success);return;
         }
         case 0x0022D7D2:audio->volume(buffer.identifier,std::bit_cast<std::int32_t>(argument(cpu,1)));finish(cpu,8,success);return;
         case 0x0022D85E:audio->headroom(buffer.identifier,argument(cpu,1));finish(cpu,8,success);return;
-        case 0x0022E770:audio_mixbins(buffer.identifier,argument(cpu,1));finish(cpu,8,success);return;
-        case 0x0022D87A:case 0x0022D3F0:audio_mixbins(buffer.identifier,argument(cpu,1),true);finish(cpu,8,success);return;
-        case 0x0022E738:audio->frequency(buffer.identifier,argument(cpu,1));finish(cpu,8,success);return;
+        case 0x0022E770:audio_mixbins(buffer,argument(cpu,1));finish(cpu,8,success);return;
+        case 0x0022D87A:case 0x0022D3F0:audio_mixbins(buffer,argument(cpu,1),true);finish(cpu,8,success);return;
+        case 0x0022E738: {
+            const auto hz=argument(cpu,1);
+            const auto units=audio->frequency(buffer.identifier,hz?hz:buffer.format.rate);
+            memory.store<std::uint32_t>(buffer.descriptor+0x18,std::bit_cast<std::uint32_t>(units));
+            finish(cpu,8,success);return;
+        }
         case 0x0022E754: {
             audio_output(buffer.identifier,buffer.descriptor,argument(cpu,1),address);finish(cpu,8,success);return;
         }
@@ -1616,17 +1655,24 @@ struct Xbox::State {
         }
         case 0x0022D896: {
             const auto flags=argument(cpu,3);
-            if(argument(cpu,1) || argument(cpu,2) || (flags&~1U)) throw NativeBoundary(address,"unsupported sound buffer play mode");
-            audio->play(buffer.identifier,(flags&1)!=0);memory.store<std::uint16_t>(buffer.voice+18,3);finish(cpu,16,success);return;
+            // 22C90E passes only the flag word to 235136.
+            if((flags&~7U) || !audio->play(buffer.identifier,flags)) {finish(cpu,16,0x88780032U);return;}
+            const auto status=audio->status(buffer.identifier);
+            memory.store<std::uint16_t>(buffer.voice+18,static_cast<std::uint16_t>((status&2)?0x43:3));
+            finish(cpu,16,success);return;
         }
-        case 0x0022D8BA:audio->stop(buffer.identifier);memory.store<std::uint16_t>(buffer.voice+18,1);finish(cpu,4,success);return;
-        case 0x0022D8D2:
-            if(argument(cpu,1) || argument(cpu,2) || argument(cpu,3))
-                throw NativeBoundary(address,"scheduled or envelope sound-buffer stops are unsupported");
-            audio->stop(buffer.identifier);memory.store<std::uint16_t>(buffer.voice+18,1);finish(cpu,16,success);return;
+        case 0x0022D8BA:case 0x0022D8D2: {
+            const bool extended=address==0x0022D8D2;
+            const auto flags=extended?argument(cpu,3):0;
+            if(flags&~3U) {finish(cpu,16,0x80004005U);return;}
+            const auto delay=extended?audio_delay(cpu):0;
+            audio->stop(buffer.identifier,flags,delay);
+            if(!delay) memory.store<std::uint16_t>(buffer.voice+18,1);
+            finish(cpu,extended?16:4,success);return;
+        }
         case 0x0022D916: {
             const auto status=audio->status(buffer.identifier);
-            memory.store<std::uint32_t>(argument(cpu,1),status);memory.store<std::uint16_t>(buffer.voice+18,static_cast<std::uint16_t>((status&1)?3:1));
+            memory.store<std::uint32_t>(argument(cpu,1),status);memory.store<std::uint16_t>(buffer.voice+18,static_cast<std::uint16_t>((status&2)?0x43:(status&1)?3:1));
             finish(cpu,8,success);return;
         }
         case 0x0022D932: {
@@ -3844,6 +3890,8 @@ void Xbox::settings(const GameSettings& settings) {
     host.draw_distance=settings.draw_distance;s.hud_layout.enabled=host.widescreen();
     host.resolution_scale=settings.resolution_scale;s.hud_layout.pixel_scale=float(std::max(1U,settings.resolution_scale));
     host.camera_fov=settings.camera_fov;host.loop_track=settings.loop_track;
+    host.smooth_effects=settings.smooth_effects;
+    if(s.audio) s.audio->smooth_effects(host.smooth_effects);
     for(auto& thread:s.threads) {
         auto& cpu=thread->cpu;
         cpu.skip_intro=host.skip_intro;cpu.fast_load=host.fast_load;cpu.clean_hud=host.clean_hud;
@@ -3931,8 +3979,8 @@ void Xbox::capture_frame(const std::filesystem::path& directory,bool automated) 
         state_->audio->capture(directory);
         const auto& listener=state_->audio_listener;
         std::ostringstream report;
-        report<<std::format("{{\"format\":\"b2-audio-game-state-v1\",\"source_sha256\":{},\"master_gain\":{},\"error\":{},\"full_hrtf_requested\":{},\"listener\":{{\"position\":[{},{},{}],\"velocity\":[{},{},{}],\"front\":[{},{},{}],\"up\":[{},{},{}],\"distance_factor\":{},\"rolloff_factor\":{},\"doppler_factor\":{}}},\"buffers\":[",
-            json(state_->image.sha256),state_->output_gain,json(state_->audio->failure()),state_->audio_full_hrtf,
+        report<<std::format("{{\"format\":\"b2-audio-game-state-v1\",\"source_sha256\":{},\"master_gain\":{},\"smooth_effects\":{},\"error\":{},\"full_hrtf_requested\":{},\"listener\":{{\"position\":[{},{},{}],\"velocity\":[{},{},{}],\"front\":[{},{},{}],\"up\":[{},{},{}],\"distance_factor\":{},\"rolloff_factor\":{},\"doppler_factor\":{}}},\"buffers\":[",
+            json(state_->image.sha256),state_->output_gain,state_->host.smooth_effects,json(state_->audio->failure()),state_->audio_full_hrtf,
             listener.position[0],listener.position[1],listener.position[2],listener.velocity[0],listener.velocity[1],listener.velocity[2],
             listener.front[0],listener.front[1],listener.front[2],listener.up[0],listener.up[1],listener.up[2],listener.distance,listener.rolloff,listener.doppler);
         unsigned index=0;
@@ -4040,6 +4088,12 @@ std::string check_audio_listener(const std::filesystem::path& executable,const s
     memory.store<std::uint32_t>(format+8,96000);memory.store<std::uint16_t>(format+12,2);memory.store<std::uint16_t>(format+14,16);
     invoke(0x0022F8EA,std::array<std::uint32_t,4>{state.audio_device,descriptor,result,0});
     const auto curved_buffer=memory.load<std::uint32_t>(result);
+    invoke(0x0022C150,std::array<std::uint32_t,1>{44100},0U-501);
+    invoke(0x0022E738,std::array<std::uint32_t,2>{curved_buffer,44100});
+    const auto pitch_field=state.audio_buffers.at(curved_buffer).descriptor+0x18;
+    require(memory.load<std::uint32_t>(pitch_field)==0U-501,"buffer pitch matches original 22C150");
+    invoke(0x0022E738,std::array<std::uint32_t,2>{curved_buffer,0});
+    require(!memory.load<std::uint32_t>(pitch_field),"zero frequency restores the 48 kHz format");
     state.audio->mixbins(state.audio_buffers.at(curved_buffer).identifier,std::array<MixBin,2>{{{0,0},{1,0}}});
     auto curve_parameters=state.audio_buffers.at(curved_buffer).spatial;
     curve_parameters[1]=std::bit_cast<std::uint32_t>(5.0f);
@@ -4061,6 +4115,18 @@ std::string check_audio_listener(const std::filesystem::path& executable,const s
     state.audio->mix(curve_mix);state.audio->mix(curve_mix); // Settle the existing per-mix gain ramp.
     double after_curve=0;for(float sample:curve_mix) after_curve+=double(sample)*sample;
     require(after_curve<before_curve,"unchanged listener still observes changed curve bytes");
+    // The original ±90 degree entries delay the far ear by 30 samples.
+    // Use the four hardware routes without a DSP so both ears are observable.
+    constexpr auto one=std::bit_cast<std::uint32_t>(1.f);
+    invoke(0x0022F97A,std::array<std::uint32_t,8>{state.audio_device,0,0,one,0,one,0,0});
+    invoke(0x0022C131,{});
+    state.audio->mixbins(state.audio_buffers.at(curved_buffer).identifier,
+        std::array<MixBin,4>{{{0,0},{4,-10000},{1,0},{5,-10000}}});
+    invoke(0x0022D896,std::array<std::uint32_t,4>{curved_buffer,0,0,3});
+    invoke(0x0022D8D2,std::array<std::uint32_t,4>{curved_buffer,0U-6666,UINT32_MAX,3});
+    std::array<float,64> ears{};state.audio->mix(ears);
+    require(ears[1]!=0 && ears[0]==0 && ears[58]==0 && ears[60]!=0,"original ear selection, delay and routing");
+    require(!state.audio->status(state.audio_buffers.at(curved_buffer).identifier),"relative StopEx at sample 32");
     invoke(0x0022C11B,std::array<std::uint32_t,1>{curved_buffer});
     const auto make_buffer=[&](std::uint32_t flags) {
         std::memset(memory.access(descriptor,24),0,24);memory.store<std::uint32_t>(descriptor,24);
@@ -4165,6 +4231,25 @@ std::string check_audio_listener(const std::filesystem::path& executable,const s
     invoke(0x0022C11B,std::array<std::uint32_t,1>{stream_output},1);
     invoke(0x0022CC0B,std::array<std::uint32_t,1>{stream});
     require(state.audio_buffers.empty() && state.audio_streams.empty(),"stream release frees its retained output buffer");
+    memory.store<std::uint16_t>(format+2,1);memory.store<std::uint32_t>(format+8,96000);
+    memory.store<std::uint16_t>(format+12,2);
+    std::memset(memory.access(descriptor,24),0,24);
+    memory.store<std::uint32_t>(descriptor,0x10);memory.store<std::uint32_t>(descriptor+4,2);
+    memory.store<std::uint32_t>(descriptor+8,format);
+    invoke(0x0022F90E,std::array<std::uint32_t,4>{state.audio_device,descriptor,result,0});
+    const auto spatial_stream=memory.load<std::uint32_t>(result);
+    state.audio->mixbins(state.audio_streams.at(spatial_stream).identifier,std::array<MixBin,2>{{{0,0},{1,0}}});
+    invoke(0x0022D9A8,std::array<std::uint32_t,2>{spatial_stream,2});
+    invoke(0x0022CDA9,std::array<std::uint32_t,3>{spatial_stream,packet,0});
+    state.audio->mix(mixed);
+    require(memory.load<std::uint32_t>(status+8)==0x8000000A && std::ranges::all_of(mixed,[](float x){return x==0;}),
+        "synchronized stream holds its packet");
+    invoke(0x0022D9A8,std::array<std::uint32_t,2>{spatial_stream,0});
+    invoke(0x0022D9AD,std::array<std::uint32_t,4>{spatial_stream,0U-416,UINT32_MAX,1});
+    state.audio->mix(mixed);invoke(0x0022D9CA,{});
+    require(mixed[2]!=0 && mixed[4]==0 && memory.load<std::uint32_t>(status+8)==0x80004004,
+        "scheduled 3D stream flush after two samples");
+    invoke(0x0022CC0B,std::array<std::uint32_t,1>{spatial_stream});
     const auto low_memory=std::span(ram).first(0xC0);std::array<std::byte,0xC0> before_low{};
     std::copy(low_memory.begin(),low_memory.end(),before_low.begin());
     invoke(0x0022D776,std::array<std::uint32_t,2>{state.audio_device,1});
@@ -4277,22 +4362,34 @@ std::string check_custom_music(const std::filesystem::path& executable,const std
     require(invoke(0x000E0C86,{info})==UINT32_MAX,"custom music disabled without a mounted catalogue");
     state.host.custom_music_root=std::filesystem::canonical(cache);
     const auto enumeration=invoke(0x000E0C86,{info});require(enumeration!=UINT32_MAX,"original soundtrack discovery");
-    require(memory.load<std::uint32_t>(info)==1 && memory.load<std::uint32_t>(info+4)==songs,"original soundtrack identity and song count");
     if(fixture) require(std::u16string(static_cast<const char16_t*>(memory.access(info+12,64)))==u"Custom validation","original soundtrack name");
-    unsigned first_duration=0;
-    for(unsigned i=0;i<songs;++i) {
-        require(invoke(0x000E0D35,{1,i,song,time,title,32})!=0,"original song metadata lookup");
-        require(memory.load<std::uint32_t>(song)==(((i/6+1)<<16)|(i%6)),"original song identifiers across a six-song group boundary");
-        if(!i) first_duration=memory.load<std::uint32_t>(time);
-        if(fixture) {
-            require(memory.load<std::uint32_t>(time)>=990 && memory.load<std::uint32_t>(time)<=1010,"original song duration");
-            require(std::u16string(static_cast<const char16_t*>(memory.access(title,64)))==utf16(std::format("{:02} - Café",i+1)),"original Unicode song names");
+    unsigned first_duration=0,opened=0,lists=0,group=0;
+    std::uint32_t handle=UINT32_MAX;
+    do {
+        const auto id=memory.load<std::uint32_t>(info),count=memory.load<std::uint32_t>(info+4);
+        ++lists;
+        require(id==lists && lists<=max_soundtracks && count && count<=songs_per_soundtrack,"original soundtrack identity and song count");
+        std::uint64_t duration=0;
+        for(unsigned i=0;i<count;++i) {
+            if(i%6==0) {++group;state.diagnostic.remaining=4000000;}
+            require(invoke(0x000E0D35,{id,i,song,time,title,32})!=0,"original song metadata lookup");
+            const auto key=memory.load<std::uint32_t>(song),ms=memory.load<std::uint32_t>(time);
+            require(key==((group<<16)|(i%6)),"original song identifiers across group and soundtrack boundaries");
+            const auto file=invoke(0x000E0F5E,{key,1});
+            require(file!=UINT32_MAX,"original song file opens");
+            if(!opened) {handle=file;first_duration=ms;}
+            else require(invoke(0x000E099C,{file})!=0,"original song file closes");
+            ++opened;duration+=ms;
+            if(fixture) {
+                require(ms>=990 && ms<=1010,"original song duration");
+                require(std::u16string(static_cast<const char16_t*>(memory.access(title,64)))==utf16(std::format("{:02} - Café",i+1)),"original Unicode song names");
+            }
         }
-    }
-    require(invoke(0x000E0D35,{1,songs+1,song,time,title,32})==0,"out-of-range song rejected by the original SDK");
-    require(invoke(0x000E0C67,{enumeration,info})==0,"original catalogue enumeration ends");
+        require(memory.load<std::uint32_t>(info+8)==duration,"soundtrack duration matches its song records");
+        require(invoke(0x000E0D35,{id,count+1,song,time,title,32})==0,"out-of-range song rejected by the original SDK");
+    } while(invoke(0x000E0C67,{enumeration,info}));
+    require(opened==songs,"original catalogue enumeration covers the entire import");
     require(invoke(0x000E17F6,{enumeration})!=0,"original soundtrack enumeration closes");
-    const auto handle=invoke(0x000E0F5E,{0x00010000,1});require(handle!=UINT32_MAX,"original song file opens");
     memory.fill_elements<std::uint32_t>(descriptor,0,4,false);memory.store<std::uint32_t>(descriptor+4,handle);
     memory.store<std::uint32_t>(descriptor+12,0x20000);
     require(invoke(0x0024C13F,{descriptor,result})==0,"original WMA decoder accepts the imported song");
@@ -4345,13 +4442,23 @@ std::string check_custom_music(const std::filesystem::path& executable,const std
     require(decoded_ms+100>=first_duration && decoded_ms<=std::uint64_t(first_duration)+100,
         std::format("complete song duration (decoded {} ms, catalogue {} ms)",decoded_ms,first_duration));
     invoke(memory.load<std::uint32_t>(vtable+4),{decoder});invoke(0x000E099C,{handle});
+    // Check the game's list builder too. It walks every imported song again
+    // and adds the built-in playlist separately.
+    const auto manager=state.allocate(page,page,true,PAGE_READWRITE);
+    require(manager!=0,"bounded music manager storage");
+    state.diagnostic.remaining=4000000+songs*10000;
+    cpu.registers[ecx]=0x352728;invoke(0x184C0,{});
+    cpu.registers[ecx]=manager;invoke(0xC8D70,{});memory.store<std::uint32_t>(0x443FA0,manager);
+    const auto table=memory.load<std::uint32_t>(manager+4),count=memory.load<std::uint32_t>(manager+0x10);
+    unsigned imported=0,tracks=0;
+    for(unsigned list=0;list<count;++list) {
+        const auto record=table+list*68,size=memory.load<std::uint32_t>(record+0x38);
+        if(size && !memory.load<std::uint32_t>(record+0x10)) {++imported;tracks+=size;}
+    }
+    require(imported==lists && tracks==songs,"game discovers all imported soundtracks and songs");
     if(fixture) {
-        // Use the original catalogue and XACT queue/next methods to check the
-        // menu option without opening a window, an audio device or a game save.
-        const auto menu=state.allocate(0x3000,page,true,PAGE_READWRITE),manager=state.allocate(page,page,true,PAGE_READWRITE);
-        require(menu && manager,"bounded music menu storage");
-        cpu.registers[ecx]=0x352728;invoke(0x184C0,{});
-        cpu.registers[ecx]=manager;invoke(0xC8D70,{});memory.store<std::uint32_t>(0x443FA0,manager);
+        const auto menu=state.allocate(0x3000,page,true,PAGE_READWRITE);
+        require(menu!=0,"bounded music menu storage");
         const auto prepare_menu=[&] {
             memory.store<std::uint32_t>(menu+0x1F9C,2);memory.store<std::uint32_t>(menu+0x1FA0,menu+0x1F6C);
             cpu.registers[esi]=menu;title_music(cpu,memory,0x462DA);
@@ -4411,7 +4518,6 @@ std::string check_custom_music(const std::filesystem::path& executable,const std
         cpu.registers[ecx]=pause_rows+96;require(invoke(0x45F40,{})==1,"pause left-arrow disables loop");apply_pause();
         require(!saved && !state.host.loop_track,"both menus share the saved off setting");
         state.host.music_loop_changed={};
-        const auto table=memory.load<std::uint32_t>(manager+4),count=memory.load<std::uint32_t>(manager+0x10);
         unsigned sources=0;
         for(unsigned list=0;list<count;++list) {
             const auto record=table+list*68,track_count=memory.load<std::uint32_t>(record+0x38);
@@ -4477,7 +4583,7 @@ std::string check_custom_music(const std::filesystem::path& executable,const std
         }
         require(sources==2,"both B1 and custom soundtrack loop paths exercised");
     }
-    const auto report=std::format("{{\"format\":\"b2-custom-music-check-v1\",\"passed\":true,\"game_booted\":false,\"audio_device_opened\":false,\"songs\":{},\"cases\":{},\"decoded_frames\":{},\"decoded_ms\":{},\"catalogue_ms\":{},\"rate\":44100,\"peak\":{},\"rms\":{},\"cancel_preserves_library\":{},\"original_soundtrack_apis\":true,\"original_wma_decoder\":true}}",songs,checks,decoded_frames,decoded_ms,first_duration,peak,std::sqrt(energy/(decoded_frames*2)),fixture?"true":"null");
+    const auto report=std::format("{{\"format\":\"b2-custom-music-check-v1\",\"passed\":true,\"game_booted\":false,\"audio_device_opened\":false,\"soundtracks\":{},\"songs\":{},\"files_opened\":{},\"cases\":{},\"decoded_frames\":{},\"decoded_ms\":{},\"catalogue_ms\":{},\"rate\":44100,\"peak\":{},\"rms\":{},\"cancel_preserves_library\":{},\"original_soundtrack_apis\":true,\"original_wma_decoder\":true}}",lists,songs,opened,checks,decoded_frames,decoded_ms,first_duration,peak,std::sqrt(energy/(decoded_frames*2)),fixture?"true":"null");
     write_text(output/"custom-music.json",report,false);return report;
 }
 std::string check_music(const std::filesystem::path& executable,const std::filesystem::path& disc_path,const std::filesystem::path& output) {

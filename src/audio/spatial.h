@@ -1,4 +1,5 @@
 #pragma once
+#include "audio/audio.h"
 #include "cpu/cpu.h"
 #include <filesystem>
 #include <initializer_list>
@@ -21,12 +22,14 @@ struct SpatialResult {
     float distance=0;
     std::array<float,2> angles{};
     std::array<std::int32_t,3> adjustments{};
+    HrtfEntry ears{};
+    float center=1;
 };
 class Spatial {
 public:
     explicit Spatial(Memory&);
     SpatialResult calculate(const SpatialListener&,const SpatialParameters&,std::span<const std::byte> curve,
-                            const EnvironmentParameters* environment=nullptr,bool mute_at_max=false);
+                            const EnvironmentParameters* environment=nullptr,bool mute_at_max=false,bool center_send=false,bool full_hrtf=true);
     static void validate(const SpatialParameters&);
     static void validate(const EnvironmentParameters&);
     static void validate(const EnvironmentListener&);

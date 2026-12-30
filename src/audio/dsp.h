@@ -7,8 +7,8 @@ namespace b2 {
 // Native state used by the ahead-of-time effect functions. No program decoder is
 // present in the player; generated functions access registers and samples directly.
 struct Dsp {
-    // A frame's continuous controls span 800 samples at the native 48 kHz
-    // mix rate. API readback still exposes the committed target immediately.
+    // Optional click reduction spans 800 samples at 48 kHz. The original
+    // effects load the committed word directly when no transition is active.
     static constexpr unsigned coefficient_capacity=128,coefficient_blocks=25;
     std::array<std::uint32_t,6144> x{};
     std::array<std::uint32_t,64> registers{};

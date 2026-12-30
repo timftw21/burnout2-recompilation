@@ -13,10 +13,13 @@ struct SDL_AudioStream;
 namespace b2 {
 struct EffectsImage;
 struct SpatialResult;
+// Each Xbox ear record holds 31 encoded filter taps and a sample delay.
+using HrtfEntry=std::array<std::array<std::uint8_t,32>,2>;
 struct AudioFormat {
     std::uint16_t tag=1,channels=1,block_align=2,bits=16,samples_per_block=0;
     std::uint32_t rate=48000;
     bool operator==(const AudioFormat&) const = default;
+    std::int32_t pitch() const;
 };
 struct MixBin {std::uint32_t bin;std::int32_t volume;};
 struct AudioPosition {std::uint32_t play,write;};
@@ -31,13 +34,13 @@ public:
     ~Audio();
     Audio(const Audio&)=delete;
     Audio& operator=(const Audio&)=delete;
-    std::uint32_t create(AudioFormat,AudioBus bus=AudioBus::none,std::uint32_t input_bin=UINT32_MAX);
+    std::uint32_t create(AudioFormat,AudioBus bus=AudioBus::none,std::uint32_t input_bin=UINT32_MAX,std::uint32_t flags=0);
     void release(std::uint32_t);
     void data(std::uint32_t,std::span<const std::byte>);
     void bind(std::uint32_t,std::span<const std::byte>,std::uint32_t source_address=0); // Caller keeps storage alive until unbound.
     void format(std::uint32_t,AudioFormat);
-    void play(std::uint32_t,bool loop);
-    void stop(std::uint32_t);
+    bool play(std::uint32_t,unsigned flags);
+    void stop(std::uint32_t,unsigned flags=0,std::uint64_t delay=0);
     std::uint32_t status(std::uint32_t);
     AudioPosition positions(std::uint32_t);
     std::uint32_t position(std::uint32_t);
@@ -47,7 +50,7 @@ public:
     void headroom(std::uint32_t,std::uint32_t hundredths_db);
     void mixbin_headroom(std::uint32_t bin,std::uint32_t shift);
     void mixbins(std::uint32_t,std::span<const MixBin>,bool volumes_only=false);
-    void frequency(std::uint32_t,std::uint32_t hz);
+    std::int32_t frequency(std::uint32_t,std::uint32_t hz);
     void pitch(std::uint32_t,std::int32_t);
     void route(std::uint32_t,std::uint32_t destination);
     void spatial(std::uint32_t,const SpatialResult&);
@@ -56,11 +59,12 @@ public:
     bool packet(std::uint32_t,std::span<const std::byte>,std::uint32_t token);
     unsigned completed(std::uint32_t,std::span<AudioCompletion>);
     std::uint32_t packet_status(std::uint32_t);
-    void pause(std::uint32_t,unsigned mode);
-    void flush(std::uint32_t,unsigned flags=0);
+    bool pause(std::uint32_t,unsigned mode);
+    void flush(std::uint32_t,unsigned flags=0,std::uint64_t delay=0);
     void discontinuity(std::uint32_t);
     void mix(std::span<float> stereo);
     void output_gain(float);
+    void smooth_effects(bool);
     std::uint32_t sample_clock() const {return frames_processed_.load(std::memory_order_relaxed);}
     void effects(const EffectsImage&,std::uint32_t reverb_index=UINT32_MAX);
     void effect_data(std::uint32_t byte_offset,std::span<std::byte> destination);
@@ -98,9 +102,22 @@ private:
         AudioBus bus=AudioBus::none;
         bool used=false,playing=false,loop=false;
     };
-    struct VoiceState : VoiceControls {
+    struct LegacyVoiceState : VoiceControls {
         std::array<float,8> previous_gains{};
         bool gains_ready=false;
+    };
+    struct VoiceState : LegacyVoiceState {
+        HrtfEntry ears{},previous_ears{};
+        std::array<float,128> history{};
+        std::array<std::array<float,2>,3> previous_samples{};
+        double previous_step=0;
+        float center=1;
+        std::uint32_t flags=0,stop_flags=0;
+        std::uint64_t stop_after=0;
+        bool allocated=false,synchronized=false;
+        void reset_history() {
+            previous_samples={};previous_step=0;environment_history={};history={};previous_ears={};gains_ready=false;
+        }
     };
     struct Packets;
     struct Voice : VoiceState {
@@ -121,7 +138,13 @@ private:
     void mix_unlocked(std::span<float>);
     void mix_sources(std::span<float>);
     void mix_bins(std::span<float>,unsigned frames);
+    bool acquire_voice(Voice&);
+    bool can_synchronize(const Voice&) const;
+    void stop_voice(Voice&,unsigned flags);
+    void flush_packets(Voice&,unsigned flags);
     bool next_packet(Voice&);
+    std::array<float,2> resample(Voice&,unsigned first,float fraction);
+    void filter_ears(Voice&,std::span<const float>,std::span<std::array<float,2>>);
     void mix_voice(Voice&,std::span<const std::array<float,2>>,std::span<float>,unsigned frames);
     void send_voice(Voice&,std::span<const std::array<float,2>>,std::span<float>,unsigned frames);
     struct Capture;
@@ -131,10 +154,11 @@ private:
     Probe* probe_=nullptr;
     struct Effects;
     std::unique_ptr<Effects> effects_;
+    bool smooth_effects_=false;
     struct Live;
     std::unique_ptr<Live> live_;
     SDL_AudioStream* stream_=nullptr;
-    std::array<Voice,256> voices_;
+    std::vector<Voice> voices_;
     std::array<std::atomic<std::uint32_t>,256> statuses_{};
     std::array<std::atomic<std::uint64_t>,256> positions_{};
     struct ControlQueue;
