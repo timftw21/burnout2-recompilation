@@ -22,17 +22,19 @@ I'll try to respond in a timely manner. This is an independent fan project, unaf
 Yes, AI (Codex) assisted in the development of this project. No, this project was not blindly thrown together.
 If you're skeptical, I implore you to try the recompilation for yourself. I take quality control quite seriously!👀
 
-## What's new in 1.19.0
+## What's new in 1.20.0
 
-- **Performance.** Another round of optimizations speeds up memory access and
-  rendering during gameplay.
-- **Clean HUD.** Redrawn lettering, icons and gauges look closer to the originals.
-  The black panel and gray border in the pause menu now have smoother corners.
-- **Settings.** All nine pages fit in the sidebar at 640 × 480. Each page remembers
-  its scroll position, and you can click a switch or its label. During play,
-  **Return to game** is now the main button.
-- **Source organization.** Related code now lives together in folders such as
-  `src/graphics`, `src/audio` and `src/cpu`.
+- **Custom music.** Import up to 50,000 songs from one folder. The game splits
+  large collections into numbered soundtracks of up to 500 songs each.
+- **Audio.** Positional sound, pitch and playback timing more closely match the
+  Xbox game. Turn on **Smooth effect changes** in **Audio** to reduce clicks.
+- **Draw distance.** The sky keeps its original size and position at 2× and 4×
+  while distant scenery stays visible.
+- **Graphics and HUD.** The HUD now scales correctly when you change aspect ratio
+  during play. Damage amounts follow the camera in Crash mode, and the selected
+  car stays visible as the selection screen fades out.
+- **Controllers.** The game now detects quick controller swaps and handles
+  vibration more accurately.
 
 Coming from a source build? See [Updating between releases](#updating-between-releases)
 to keep your saves. Your own USA or European Xbox XISO is required. Game files are not included.
@@ -89,7 +91,7 @@ support is still being tested.
 - Optional CRT TV display filter with scanlines, an RGB grille and screen curvature.
 - Optional ambient occlusion with adjustable quality and strength.
 - Optional Windows HDR output with adjustable image and highlight brightness.
-- Imported custom music through the original Music Selection menu, with a saved
+- Up to 100 custom soundtracks in the original Music Selection menu, with a saved
   **Loop Track** option in Music Selection and **Pause → Options**.
 - Optional motion blur from the original game.
 - Optional intro skipping and 2×/4× draw distance, with detailed traffic and loose
@@ -164,7 +166,7 @@ leave the compatibility-tool override off. Steam Deck support is experimental.
 You need macOS 15 Sequoia or newer and a Mac with a Metal 3 GPU.
 
 1. On an M-series Mac, download [Burnout2-macOS-AppleSilicon.dmg](https://github.com/timftw21/burnout2-recompilation/releases/latest/download/Burnout2-macOS-AppleSilicon.dmg).
-   On an Intel Mac, [build 1.19.0 from source](BUILDING.txt) for the latest changes.
+   On an Intel Mac, [build from source](BUILDING.txt) for the latest changes.
    The [1.16.0 Intel DMG](https://github.com/timftw21/burnout2-recompilation/releases/download/v1.16.0/Burnout2-macOS-Intel.dmg)
    is still available, but lacks the save fixes from 1.17.1 and later updates.
 2. Open it and drag **Burnout 2 Recompilation** to **Applications**.
@@ -224,9 +226,13 @@ saves and achievement progress.
   **Show frame rate** to see game and display FPS. **Discord Rich Presence**
   is off by default and requires the Discord desktop app.
 - In **Audio**, adjust **Master volume** or enable **Mute when the window is inactive**.
-  To add songs, browse for a folder and click **Import music**. Importing during
-  play restarts the game. Choose your collection in **Music Selection**.
-  **Loop Track** is in Music Selection and **Pause → Options**.
+  **Smooth effect changes** blends sudden changes over about 17 ms to reduce
+  clicks. Leave it off for the original timing.
+- Under **Audio → Custom music**, choose a folder and click **Import music**.
+  Each import replaces your previous collection and skips subfolders. Your
+  original files stay in place. Importing during play restarts the game.
+  Choose a soundtrack in **Music Selection**. You can turn on **Loop Track**
+  there or in **Pause → Options**.
 - In **Graphics**, choose the internal resolution, aspect ratio, field of view,
   V-sync and Windows HDR output.
   Set **Display filter** to **CRT TV** for scanlines, an RGB grille and gentle
