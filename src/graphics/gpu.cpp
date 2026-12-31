@@ -32,7 +32,7 @@ void checked_gpu(HRESULT status) {if(FAILED(status)) throw std::runtime_error(st
 // whole packet of ordinary state writes use one copy, including repeated writes.
 constexpr auto method_effects=[] {
     std::array<std::uint16_t,2049> counts{};
-    constexpr unsigned ranges[][2]={{0,0},{0x110,0x110},{0x12C,0x12C},{0x440,0x7BC},
+    constexpr unsigned ranges[][2]={{0,0},{0x110,0x110},{0x12C,0x12C},{0x2C0,0x2FC},{0x440,0x7BC},
         {0x840,0x93C},{0x9D0,0x9DC},{0xA20,0xA2C},{0xA50,0xA5C},{0xAF0,0xBFC},
         {0x17C8,0x17D0},{0x17FC,0x1800},{0x1808,0x1808},{0x1810,0x1810},{0x1818,0x1818},{0x1880,0x1AFC},
         {0x1D70,0x1D70},{0x1D94,0x1D94},{0x1E90,0x1E90},{0x1E9C,0x1EA4}};
@@ -48,6 +48,8 @@ struct Gpu::Impl {
     Renderer& renderer;Memory& memory;Gpu& owner;
     std::uint32_t semaphore_base;
     std::array<std::array<std::uint32_t,2048>,8> registers{};
+    std::array<std::array<std::uint32_t,4>,4> windows{};
+    bool window_set=false,multiple_windows=false;
     std::array<std::uint32_t,8> objects{};
     VertexProgram program;
     std::uint32_t draw_program=0,fixed_program=0,layout_program=0,prepared_layout=0;
@@ -94,10 +96,11 @@ struct Gpu::Impl {
         std::uint32_t written=0;
         std::array<std::uint32_t,24> values{};
         std::uint64_t epoch=0;
-        std::uint32_t address=0,divisor=1;
+        std::uint32_t address=0,divisor=1,cursor=0;
     };
     std::array<Fence,64> fences;
     unsigned fence_head=0,fence_count=0;
+    std::uint32_t command_cursor=0,completed_cursor=0;
     ComPtr<ID3D11Query> visibility_query;
     bool visibility_enabled=false,visibility_active=false;
     std::uint64_t visibility_epoch=0,completed_epoch=0;
@@ -113,6 +116,8 @@ struct Gpu::Impl {
     unsigned capture_textures=0;
     bool capture_truncated=false,capture_automated=false;
     Impl(Renderer& r,Memory& m,Gpu& o,std::uint32_t base):renderer(r),memory(m),owner(o),semaphore_base(base) {
+        registers[0][0x38C/4]=registers[0][0x390/4]=0x1B02;
+        for(auto& row:windows) row.fill(0x0FFF0000);
         for(auto& attribute:current.attributes) attribute={0,0,0,1};
         current.attributes[3]={1,1,1,1};draws.resize(256);inline_words.reserve(4096);
         const D3D11_QUERY_DESC description{D3D11_QUERY_EVENT,0};
@@ -153,7 +158,7 @@ struct Gpu::Impl {
         } catch(...) {renderer.end();draw_count=0;throw;}
         renderer.end();draw_count=0;++gpu_work;
     }
-    void invalidate_memory(std::uint32_t address,std::uint32_t size) {
+    void invalidate_memory(std::uint32_t address,std::uint32_t size,bool released=true) {
         if(!size) return;
         address&=0x0FFFFFFF;
         const auto end=std::uint64_t(address)+size;
@@ -165,7 +170,7 @@ struct Gpu::Impl {
         const auto overlaps=[&](std::uint32_t base,std::uint64_t bytes) {
             base&=0x0FFFFFFF;return base<end && address<std::uint64_t(base)+bytes;
         };
-        for(unsigned i=0;i<fence_count;++i) {
+        for(unsigned i=0;released && i<fence_count;++i) {
             auto& completion=fences[(fence_head+i)%fences.size()];
             if(completion.kind==Fence::Kind::report && overlaps(completion.address,16)) completion.written=0;
         }
@@ -177,6 +182,8 @@ struct Gpu::Impl {
             if(overlaps(found->first[0],found->second.size)) {renderer.release(found->second.identifier);found=cubemaps.erase(found);}
             else ++found;
         }
+        // A remapped tile still owns its image and pending visibility reports.
+        if(!released) return;
         for(auto found=targets.begin();found!=targets.end();) {
             const auto& [key,surface]=*found;
             const auto format=key[2],pitch=key[3];
@@ -214,9 +221,9 @@ struct Gpu::Impl {
         auto found=targets.find(key);
         if(found==targets.end() || width>found->second.width || height>found->second.height) bindings={};
         if(found==targets.end() && !key[1]) {
-            // A uniform full-allocation clear has the same bytes in pitched and
-            // Morton order. Migrate that storage instead of creating a second,
-            // uncleared image for the game's clear-then-render layout switch.
+            // A packed surface can change between pitched and Morton views.
+            // A uniform image needs no work. Otherwise reinterpret the pixels
+            // before the next producer modifies the same backing allocation.
             const auto packed_pitch=width*(color==3?2U:4U);
             for(auto alias=targets.begin();alias!=targets.end();++alias) {
                 const auto& [alias_key,surface]=*alias;
@@ -225,9 +232,12 @@ struct Gpu::Impl {
                     (alias_key[2]&255)!=(format&255) || surface.width!=width || surface.height!=height ||
                     (type==1 && (key[3]&0xFFFF)!=packed_pitch) ||
                     (alias_type==1 && (alias_key[3]&0xFFFF)!=packed_pitch)) continue;
-                if(!complete_clear && !surface.color_cleared)
-                    throw std::runtime_error("Nonuniform surface layout alias requires pixel remapping");
-                flush();auto node=targets.extract(alias);node.key()=key;
+                flush();
+                if(!complete_clear && !surface.color_cleared) {
+                    renderer.remap_target(surface.identifier,type==2);
+                    alias->second.revision=++surface_revision;++gpu_work;
+                }
+                auto node=targets.extract(alias);node.key()=key;
                 found=targets.insert(std::move(node)).position;break;
             }
         }
@@ -243,21 +253,31 @@ struct Gpu::Impl {
         active_surface=&found->second;active_key=key;
         return complete_clear && (clear_h>>16)+1>=active_surface->width && (clear_v>>16)+1>=active_surface->height;
     }
-    std::uint32_t texture(unsigned stage,ProgramView& view) {
+    std::uint32_t texture(unsigned stage,ProgramView& view,RenderState& state) {
         const auto method=0x1B00+stage*0x40,format=reg(method+4),image=reg(method+0x1C),pitch=reg(method+0x10)>>16;
         const auto code=(format>>8)&255;
-        const bool linear=code==0x12 || code==0x1E;
-        const auto width=linear?image>>16:1U<<((format>>20)&15),height=linear?image&0xFFFF:1U<<((format>>24)&15);
-        const auto depth=((format>>4)&15)==3?1U<<(format>>28):1U;
+        const auto [bpp,block,linear]=texture_layout(static_cast<TextureFormat>(code));
+        auto width=linear?image>>16:1U<<((format>>20)&15),height=linear?image&0xFFFF:1U<<((format>>24)&15);
+        const auto dimensions=(format>>4)&15;
+        auto depth=dimensions==3?1U<<(format>>28):1U;
         const auto mips=(format>>16)&15;
         if(!width || !height || width>4096 || height>4096 || !mips || depth>2048)
             throw std::runtime_error("Invalid NV097 texture dimensions");
         const bool cube=(format&4)!=0;
         const auto address=reg(method)&0x0FFFFFFF;
-        // Swizzled dimensions/pitch come entirely from format. The supported
-        // formats never use a palette; leftover registers must not make aliases.
-        const TextureKey key{address,format,linear?image:0U,linear?pitch:0U};
         if(linear) view.texture_scales[stage]={1.0f/width,1.0f/height,1.0f/depth,1};
+        const auto wrap=state.texture_address[stage];
+        const bool border=!(format&8) && ((wrap&15)==4 || (dimensions>=2 && ((wrap>>8)&15)==4) ||
+                                        (dimensions==3 && ((wrap>>16)&15)==4));
+        if(border) {
+            // Four texels precede the interior on each axis. Morton images
+            // round the enclosing rectangle up to powers of two, at least 16.
+            state.texture_extent[stage]={width,height,depth,(wrap&0x0F0F0F)|(dimensions<<24)|(linear?0x80000000U:0)};
+            const auto padded=[linear](unsigned n){return linear?n+8:std::max(16U,n*2);};
+            width=padded(width);if(dimensions>=2) height=padded(height);if(dimensions==3) depth=padded(depth);
+            state.texture_address[stage]=0x030303;
+        }
+        const TextureKey key{address,border?format:format|8U,linear?image:0U,linear?pitch:0U};
         auto& binding=bindings[((address>>7)^(address>>15)^(address>>23))%bindings.size()];
         // Captures need to emit each texture's bytes. Cubemaps must check
         // individual face revisions even when their descriptor is unchanged.
@@ -267,7 +287,7 @@ struct Gpu::Impl {
         const auto surface_at=[&](std::uint32_t offset)->Surface* {
             for(auto& [surface_key,surface]:targets) {
                 const auto surface_format=surface_key[2],surface_color=surface_format&15,surface_type=(surface_format>>8)&15;
-                const bool matching_color=surface_color==3?code==5:(code==6 || code==7 || code==0x12 || code==0x1E);
+                const bool matching_color=surface_color==3?(code==5 || code==0x11):(code==6 || code==7 || code==0x12 || code==0x1E);
                 if(surface_key[0]==offset && surface.width==width && surface.height==height && matching_color &&
                     ((surface_type==1)==linear) && (!linear || (surface_key[3]&0xFFFF)==pitch)) return &surface;
             }
@@ -276,10 +296,6 @@ struct Gpu::Impl {
         if(!cube && depth==1 && mips==1) if(const auto surface=surface_at(address)) {
             binding={key,surface->identifier};return surface->identifier;
         }
-        unsigned bpp=0,block=0;
-        switch(code) {case 5:bpp=2;break;case 6:case 7:case 0x12:case 0x1E:bpp=4;break;
-            case 0xC:block=8;break;case 0xE:case 0xF:block=16;break;
-            default:throw std::runtime_error(std::format("Unsupported NV097 texture format 0x{:02X}",code));}
         std::uint64_t size=0;
         for(unsigned level=0;level<mips;++level) {
             const auto w=std::max(1U,width>>level),h=std::max(1U,height>>level),d=std::max(1U,depth>>level);
@@ -342,7 +358,22 @@ struct Gpu::Impl {
         const auto horizontal=reg(0x200),vertical=reg(0x204);
         s.scissor_test=true;s.scissor={std::int32_t(horizontal&0xFFFF),std::int32_t(vertical&0xFFFF),
             std::int32_t((horizontal&0xFFFF)+(horizontal>>16)),std::int32_t((vertical&0xFFFF)+(vertical>>16))};
+        if(window_set) {
+            if(!multiple_windows && !(reg(0x2B4)&1)) {
+                for(unsigned i=0;i<2;++i) {
+                    const auto range=windows[0][i];
+                    s.scissor[i]=std::max(s.scissor[i],int(range&4095));
+                    s.scissor[i+2]=std::max(s.scissor[i],std::min(s.scissor[i+2],int(range>>16)+1));
+                }
+            } else {
+                s.clip_windows=true;s.exclude_windows=(reg(0x2B4)&1)!=0;s.windows=windows;
+            }
+        }
         s.primitive=primitive;s.blend=reg(0x304)!=0;s.depth_test=reg(0x30C)!=0;s.depth_write=reg(0x35C)!=0;
+        if(reg(0x17BC)) {s.logic_op=0x1500|(reg(0x17C0)&15);s.blend=false;}
+        s.blend_color=reg(0x34C);
+        s.flat=reg(0x37C)==0x1D00;s.flat_first=(reg(0x9FC)&1)!=0;
+        s.dither=reg(0x310)!=0 && (reg(0x208)&15)==3;
         if(primitive==1) {
             s.point_size=float(reg(0x43C)&0x1FF)/8;
             s.point_sprite=reg(0x31C)!=0;s.point_scale=reg(0x318)!=0;
@@ -354,7 +385,13 @@ struct Gpu::Impl {
         s.cull_face=reg(0x39C);s.color_mask=reg(0x358);s.stencil_test=reg(0x32C)!=0;
         s.stencil_write_mask=reg(0x360)&255;s.stencil_function=reg(0x364);s.stencil_reference=reg(0x368)&255;s.stencil_read_mask=reg(0x36C)&255;
         s.stencil_fail=reg(0x370);s.stencil_depth_fail=reg(0x374);s.stencil_pass=reg(0x378);
-        s.polygon_offset=reg(primitive==1?0x330:0x338)!=0;s.polygon_offset_scale=real(reg(0x384));s.polygon_offset_bias=real(reg(0x388));
+        if(primitive>=5) {
+            s.front_mode=reg(0x38C);s.back_mode=reg(0x390);
+            if(s.front_mode-0x1B00>2 || s.back_mode-0x1B00>2) throw std::runtime_error("Invalid NV097 polygon mode");
+            s.offset_modes=(reg(0x330)!=0)|((reg(0x334)!=0)<<1)|((reg(0x338)!=0)<<2);
+            s.polygon_offset=(s.offset_modes&((1U<<(s.front_mode-0x1B00))|(1U<<(s.back_mode-0x1B00))))!=0;
+            s.polygon_offset_scale=real(reg(0x384));s.polygon_offset_bias=real(reg(0x388));
+        }
         s.fog_enable=reg(0x2A4)!=0;const auto fog_color=reg(0x2A8);
         s.fog_color=(fog_color&0xFF00FF00U)|((fog_color&255)<<16)|((fog_color>>16)&255);s.fog_mode=reg(0x29C);
         s.fog_parameters={real(reg(0x9C0)),real(reg(0x9C4))};
@@ -364,6 +401,7 @@ struct Gpu::Impl {
             s.color_outputs[i]=reg(0x1E40+i*4);s.alpha_outputs[i]=reg(0xAA0+i*4);
             s.factor0[i]=reg(0xA60+i*4);s.factor1[i]=reg(0xA80+i*4);
         }
+        s.dot_mapping=reg(0x1E74);
         for(unsigned i=0;i<4;++i) {
             const auto method=0x1B00+i*0x40;
             s.texture_modes[i]=(reg(0x1E70)>>(i*5))&31;
@@ -373,13 +411,14 @@ struct Gpu::Impl {
             s.texture_border_color[i]=reg(method+0x24);
             s.alpha_kill[i]=(s.texture_control[i]&4)!=0;
             const auto code=(reg(method+4)>>8)&255;
-            s.texture_opaque[i]=code==7 || code==0x1E;
-            if((reg(method+12)&0x40000000U) && s.texture_modes[i]) {
-                const auto format=reg(method+4),dimensions=(format>>4)&15,address=s.texture_address[i];
-                const bool border=(address&15)==4 || (dimensions>=2 && ((address>>8)&15)==4) ||
-                    (dimensions==3 && ((address>>16)&15)==4);
-                if(border && !(format&8)) throw std::runtime_error("Unsupported NV097 texture-sourced border");
-                s.textures[i]=texture(i,view);
+            s.texture_opaque[i]=code==3 || code==0x1C || code==7 || code==0x1E;
+            const auto mode=s.texture_modes[i];
+            if(i && (mode==6 || mode==7)) {
+                s.bump_matrix[i-1]={real(reg(method+0x28)),real(reg(method+0x2C)),real(reg(method+0x34)),real(reg(method+0x30))};
+                s.bump_scale[i]=real(reg(method+0x38));s.bump_offset[i]=real(reg(method+0x3C));
+            }
+            if((reg(method+12)&0x40000000U) && mode && mode!=4 && mode!=5 && mode!=10 && mode!=17) {
+                s.textures[i]=texture(i,view,s);
             }
         }
         return s;
@@ -403,8 +442,8 @@ struct Gpu::Impl {
             shader=draw_program;
         }
         else if(mode==0) {
-            if(reg(0x314)) throw std::runtime_error("Fixed lighting requires the corresponding shader path");
             FixedTransform fixed{};fixed.skin=reg(0x328);fixed.normalize=reg(0x3A4)!=0;
+            fixed.lighting=reg(0x314)!=0;
             fixed.fog=reg(0x2A4)!=0;fixed.fog_source=reg(0x2A0);
             for(unsigned stage=0;stage<4;++stage) {
                 fixed.texture_matrix[stage]=reg(0x420+stage*4)!=0;
@@ -414,6 +453,24 @@ struct Gpu::Impl {
             shader=fixed_program;
         } else throw std::runtime_error("Unsupported NV097 transform mode");
         renderer.snapshot_constants(shader,constants,draw.constants);
+        if(mode==0 && prepared_fixed.lighting) {
+            // Fixed transforms occupy the first 96 rows. Keep light data in
+            // this draw's private snapshot, away from the game's constants.
+            auto& k=draw.constants;
+            k[96]={real(reg(0xA10)),real(reg(0xA14)),real(reg(0xA18)),real(reg(0x3B4))};
+            k[97]={real(reg(0x3A8)),real(reg(0x3AC)),real(reg(0x3B0)),0};
+            k[98]={float(reg(0x3BC)&0xFFFF),float(reg(0x298)&255),float(reg(0x294)&0x30001),float(reg(0x3B8)!=0)};
+            k[99]={real(reg(0x9E0)),real(reg(0x9E4)),real(reg(0x9E8)),0};
+            for(unsigned light=0;light<8;++light) if((reg(0x3BC)>>(light*2))&3) {
+                const unsigned base=0x1000+light*0x80;
+                constexpr unsigned fields[]={0,12,24,40,52,64,76,92,104};
+                for(unsigned f=0;f<std::size(fields);++f) {
+                    const auto src=base+fields[f];
+                    k[100+light*9+f]={real(reg(src)),real(reg(src+4)),real(reg(src+8)),0};
+                }
+                k[100+light*9][3]=real(reg(base+36));k[106+light*9][3]=real(reg(base+88));
+            }
+        }
         VertexLayout layout{};
         std::array<std::uint32_t,16> bases{},strides{},ends{};
         unsigned inline_stride=0;
@@ -545,7 +602,7 @@ struct Gpu::Impl {
             }
         }
         auto& result=fences[(fence_head+fence_count)%fences.size()];
-        result.work=gpu_work;result.written=0;result.address=0;result.epoch=visibility_epoch;++fence_count;
+        result.work=gpu_work;result.written=0;result.address=0;result.cursor=0;result.epoch=visibility_epoch;++fence_count;
         return result;
     }
     void finish_visibility() {
@@ -572,6 +629,7 @@ struct Gpu::Impl {
             renderer.native_context()->End(result->query.Get());++statistics.fence_queries;
         }
         if(address) {const auto slot=(address-semaphore_base)/4;result->values[slot]=value;result->written|=1U<<slot;}
+        if(address==semaphore_base) result->cursor=command_cursor;
         ++statistics.fences;
     }
     bool retire() {
@@ -598,6 +656,7 @@ struct Gpu::Impl {
                 const auto slot=std::countr_zero(slots);memory.store<std::uint32_t>(semaphore_base+slot*4,completed.values[slot]);
             }
         }
+        if(completed.cursor) completed_cursor=completed.cursor;
         fence_head=(fence_head+1)%static_cast<unsigned>(fences.size());--fence_count;
         return true;
     }
@@ -611,11 +670,13 @@ struct Gpu::Impl {
         if(complete()) return;
         // Submit once, then observe completion without implicit repeat flushes.
         renderer.native_context()->Flush();
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        unsigned polls=0;
         while(!complete()) {
             if(!fence_count) throw std::runtime_error("Requested GPU fence has no submitted completion point");
             if(!retire()) {
-                if(std::chrono::steady_clock::now()>=deadline) throw std::runtime_error("Native GPU completion timed out");
+                // A slow device is still a valid wait. GetData also reports
+                // device loss, but guard against drivers that return S_FALSE.
+                if(!(++polls&4095)) checked_gpu(renderer.native_device()->GetDeviceRemovedReason());
                 std::this_thread::yield();
             }
         }
@@ -637,7 +698,15 @@ struct Gpu::Impl {
         if(method==0x100 && !data) return;
         if(objects[0]!=0xD) throw std::runtime_error(std::format("NV097 object 0x{:X} is unbound at method 0x{:X}, value 0x{:X}",objects[0],method,data));
         if(!has_method_effect(method)) return;
-        if(method==0x17C8) {
+        if(method>=0x2C0 && method<0x300) {
+            // Each write replaces the selected interval and every higher
+            // interval on that axis. Reprogramming slot zero clears old clips.
+            const unsigned axis=(method-0x2C0)/32,first=(method&31)/4;
+            for(unsigned i=first;i<8;++i) windows[i/2][2*(i%2)+axis]=data&0x0FFF0FFF;
+            window_set=true;multiple_windows=false;
+            for(unsigned i=1;i<8;++i) for(unsigned j=0;j<2;++j)
+                multiple_windows|=windows[i/2][2*(i%2)+j]!=windows[0][j];
+        } else if(method==0x17C8) {
             if(data!=1) throw std::runtime_error("Unsupported NV097 report counter type");
             flush();finish_visibility();++visibility_epoch;
         } else if(method==0x17CC) {
@@ -748,6 +817,8 @@ struct Gpu::Impl {
 Gpu::Gpu(Renderer& renderer,Memory& memory,std::uint32_t semaphore_base):impl_(std::make_unique<Impl>(renderer,memory,*this,semaphore_base)) {}
 Gpu::~Gpu()=default;
 void Gpu::invalidate_memory(std::uint32_t address,std::uint32_t size) {impl_->invalidate_memory(address,size);}
+void Gpu::remap_tile(std::uint32_t address,std::uint32_t size) {impl_->invalidate_memory(address,size,false);}
+std::uint32_t Gpu::completed_cursor() const {return impl_->completed_cursor;}
 void Gpu::performance(Performance* profile) {impl_->profile=profile;}
 void Gpu::capture_frame(const std::filesystem::path& directory,bool automated) {
     if(directory.empty() || !impl_->capture_requested.empty() || !impl_->capture_directory.empty())
@@ -761,6 +832,7 @@ void Gpu::submit(std::uint32_t begin,std::uint32_t end,bool flush) {
     // A push-buffer submission is a bounded RAM range. Validate it once;
     // individual packet bounds still protect every header and payload read.
     const auto start=begin;
+    if(!g.completed_cursor) g.completed_cursor=begin;
     const auto* commands=end==begin?nullptr:static_cast<const std::byte*>(g.memory.access(begin,end-begin));
     const auto word_at=[&](std::uint32_t address) {std::uint32_t word;std::memcpy(&word,commands+(address-start),4);return word;};
     ++g.statistics.submissions;
@@ -814,6 +886,7 @@ void Gpu::submit(std::uint32_t begin,std::uint32_t end,bool flush) {
         }
         for(unsigned word=0;word<count;++word) {
             const auto method=first+((header&0x40000000U)?0:word*4);
+            if(method==0x1D70) g.command_cursor=begin+4;
             g.method(subchannel,method,word_at(begin));begin+=4;
         }
     }

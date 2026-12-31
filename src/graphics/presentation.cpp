@@ -77,15 +77,47 @@ bool interpolate(const Matrix& a,const Matrix& b,float fraction,Matrix& output) 
     output[3]=std::bit_cast<float>(std::bit_cast<std::uint32_t>(b[3])&~0x20000U);
     return true;
 }
-void original(Cpu& cpu,Memory& memory,std::uint32_t entry,std::uint32_t argument=0,std::uint32_t second=0) {
+void original(Cpu& cpu,Memory& memory,std::uint32_t entry,
+              std::uint32_t argument=0,std::uint32_t second=0,std::uint32_t third=0) {
     const auto saved=cpu;
     const auto stack=cpu.registers[esp]-0x1000;
     memory.store(stack,entry);memory.store(stack+4,argument);
     memory.store(stack+8,second);
+    if(third) memory.store(stack+12,third);
     cpu.registers[esp]=stack;
     invoke_native(cpu,memory,entry);
     const auto quantum=cpu.quantum_remaining;
     cpu=saved;cpu.quantum_remaining=quantum;
+}
+void project_crash_amount(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t parameters) {
+    const auto ram=memory.primary();
+    const auto word=[&](unsigned p){return ram.load<std::uint32_t>(p);};
+    // 1AABC installs the floating damage widget. 1F870 gives both its
+    // amount and expanding copy the same string, using C14A0's node+8.
+    const auto widget=word(0x3D8570+0x7C);
+    if(!widget || word(node+0x2C)!=widget+0x10 ||
+       (word(widget+0x20)!=node+8 && word(widget+0x24)!=node+8)) return;
+    const auto player=word(widget+4),index=word(widget+0x12C);
+    if(player>=4 || index>=32) return;
+    const auto car=word(0x2FE370+player*4);
+    const auto body=car?word(car+0xC+0x474+index*4):0;
+    const auto matrix=body?word(body+0x10):0;
+    const auto view=word(0x443EB0),camera=view?word(view):0;
+    if(!matrix || !camera || word(camera+0x14)!=1) return;
+
+    // 1F990 and 1FDEF project the selected vehicle during the update,
+    // before the display lens is applied. Repeat that projection with
+    // the actual scene camera and centre each animated box after sampling.
+    HostFloatingScope floating(cpu.floating);
+    const auto point=cpu.registers[esp]-0x100;
+    original(cpu,memory,0x1F7F0,point,matrix+0x30,node+0x10);
+    const auto value=[&](unsigned p){return std::bit_cast<float>(word(p));};
+    if(!(value(point+8)>0) || !std::isfinite(value(point)) || !std::isfinite(value(point+4))) return;
+    const auto parent=word(node+0x48);
+    for(unsigned axis:{0U,4U}) {
+        const auto centre=value(parent+axis)+value(point+axis)*value(parent+8+axis);
+        ram.store(parameters+axis,std::bit_cast<std::uint32_t>(centre-0.5f*value(parameters+8+axis)));
+    }
 }
 }
 void Presentation::reset() {
@@ -533,7 +565,10 @@ void Presentation::ui(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t p
     if(blur) std::memcpy(blur,&current[8],4); // C1309 restores this after the callback.
 }
 void title_ui(Cpu& cpu,Memory& memory,std::uint32_t node,std::uint32_t parameters) {
-    if(cpu.presentation && cpu.game_timing) cpu.presentation->ui(cpu,memory,node,parameters);
+    if(!cpu.presentation || !cpu.game_timing) return;
+    cpu.presentation->ui(cpu,memory,node,parameters);
+    if(cpu.camera_fov!=100 && parameters && cpu.game_timing->render && memory.primary().load<std::uint32_t>(node+0x50)==0xBFE70)
+        project_crash_amount(cpu,memory,node,parameters);
 }
 void Presentation::capture_ui(std::ostream& output,const Memory& memory,std::uint64_t step) const {
     output<<'[';bool first=true;

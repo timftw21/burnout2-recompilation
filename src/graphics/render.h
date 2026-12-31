@@ -41,10 +41,16 @@ std::string compare_images(const std::filesystem::path& actual,
 
 // NV097 color-format codes. DXT blocks are already in row-major block order.
 enum class TextureFormat : std::uint32_t {
+    y8=0,ay8=1,argb1555=2,xrgb1555=3,argb4444=4,
     rgb565 = 0x05, argb8 = 0x06, xrgb8 = 0x07,
     dxt1 = 0x0C, dxt3 = 0x0E, dxt5 = 0x0F,
-    argb8_linear = 0x12, xrgb8_linear = 0x1E
+    argb1555_linear=0x10,rgb565_linear=0x11,argb8_linear=0x12,y8_linear=0x13,gb8_linear=0x17,
+    a8=0x19,a8y8=0x1A,ay8_linear=0x1B,xrgb1555_linear=0x1C,argb4444_linear=0x1D,
+    xrgb8_linear=0x1E,a8_linear=0x1F,a8y8_linear=0x20,gb8=0x28,rb8=0x29,
+    abgr8=0x3A,bgra8=0x3B,rgba8=0x3C,abgr8_linear=0x3F,bgra8_linear=0x40,rgba8_linear=0x41
 };
+struct TextureLayout {unsigned bytes,block;bool linear;};
+TextureLayout texture_layout(TextureFormat);
 struct TextureData {
     std::uint32_t width, height;
     TextureFormat format;
@@ -73,18 +79,28 @@ struct RenderState {
     bool alpha_test = false, cull = false, front_ccw = false;
     std::uint32_t depth_function = 0x0203, alpha_function = 0x0207, alpha_reference = 0;
     std::uint32_t blend_source = 1, blend_destination = 0, blend_equation = 0x8006;
+    std::uint32_t blend_color = 0, logic_op = 0; // 0 disables logic, 0x1500..0x150F select the truth table.
     std::uint32_t cull_face = 0x0405, color_mask = 0x01010101;
     bool stencil_test = false, polygon_offset = false, scissor_test = false;
     std::uint32_t stencil_function = 0x0207, stencil_reference = 0, stencil_read_mask = 255, stencil_write_mask = 255;
     std::uint32_t stencil_fail = 0x1E00, stencil_depth_fail = 0x1E00, stencil_pass = 0x1E00;
     float polygon_offset_scale = 0, polygon_offset_bias = 0;
+    std::uint32_t front_mode = 0x1B02, back_mode = 0x1B02, offset_modes = 0;
+    bool flat = false, flat_first = false, dither = false;
     std::array<std::int32_t,4> scissor{};
+    // Pairs of packed inclusive X and Y intervals, two rectangles per row.
+    std::array<std::array<std::uint32_t,4>,4> windows{};
+    bool clip_windows = false, exclude_windows = false;
     std::array<std::uint32_t, 4> textures{}, texture_modes{}; // NV097 texture shader modes.
     std::array<std::uint32_t, 4> texture_sources{}, texture_clip{};
     std::array<std::uint32_t, 4> texture_address{0x030303, 0x030303, 0x030303, 0x030303};
     std::array<std::uint32_t,4> texture_filter{0x01030000,0x01030000,0x01030000,0x01030000};
     std::array<std::uint32_t,4> texture_control{0x0003FFC0,0x0003FFC0,0x0003FFC0,0x0003FFC0};
     std::array<std::uint32_t,4> texture_border_color{};
+    std::array<std::array<std::uint32_t,4>,4> texture_extent{};
+    std::uint32_t dot_mapping=0;
+    std::array<Float4,3> bump_matrix{};
+    Float4 bump_scale{},bump_offset{};
     std::array<bool, 4> alpha_kill{}, texture_opaque{};
     std::uint32_t combiner_control = 0;
     std::array<std::uint32_t, 8> color_inputs{}, alpha_inputs{}, color_outputs{}, alpha_outputs{};
@@ -159,6 +175,7 @@ public:
     std::uint32_t create_target(std::uint32_t width,std::uint32_t height,
                                 SurfaceColor=SurfaceColor::rgba8,SurfaceDepth=SurfaceDepth::z24s8);
     void grow_target(std::uint32_t target,std::uint32_t width,std::uint32_t height);
+    void remap_target(std::uint32_t target,bool swizzled);
     void set_target(std::uint32_t target=0);
     void copy_target(std::uint32_t destination); // GPU copy for later sampling.
     std::uint32_t copy_cubemap(const std::array<std::uint32_t,6>& faces,std::uint32_t destination=0);

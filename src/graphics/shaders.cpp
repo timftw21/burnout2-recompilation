@@ -35,24 +35,64 @@ struct P {float4 p:SV_Position;float4 c:COLOR0;float4 s:COLOR1;
  float4 t0:TEXCOORD0;float4 t1:TEXCOORD1;float4 t2:TEXCOORD2;float4 t3:TEXCOORD3;float fog:TEXCOORD4;};
 cbuffer Factors:register(b0) {
  float4 factor0[8];float4 factor1[8];float4 final0;float4 final1;float4 fog;float4 alpha;
- uint4 combiners[8];uint4 stages[4];uint4 controls;uint4 coverage;
+ uint4 combiners[8];uint4 stages[4];uint4 controls;uint4 coverage;uint4 windows[4];
+ uint4 extent[4];
 #ifdef FILTER_CUSTOM_BORDER
  uint4 borders;
 #endif
+ float4 bump[3],bump_scale,bump_offset;
 };
 SamplerState sm0:register(s0);SamplerState sm1:register(s1);SamplerState sm2:register(s2);SamplerState sm3:register(s3);
 Texture2D tx0:register(t0);Texture2D tx1:register(t1);Texture2D tx2:register(t2);Texture2D tx3:register(t3);
 TextureCube cube0:register(t4);TextureCube cube1:register(t5);TextureCube cube2:register(t6);TextureCube cube3:register(t7);
 Texture3D vol0:register(t8);Texture3D vol1:register(t9);Texture3D vol2:register(t10);Texture3D vol3:register(t11);
+#ifdef EXTENDED_TEXTURE
+float3 padded(float3 uv,uint4 size) {
+ float3 total=(size.w&0x80000000)?size.xyz+8:max(16,size.xyz*2);
+ uint3 wrap=(size.w>>uint3(0,8,16))&15;
+ uv=wrap==1?frac(uv):wrap==2?1-abs(frac(uv*.5)*2-1):uv;
+ float3 edge=wrap==4?-.5:.5;
+ return (clamp(uv*size.xyz,edge,size.xyz-edge)+4)/total;
+}
+float2 texel_coord(uint stage,float2 uv) {
+ uint4 size=extent[stage];if(!size.x) return uv;
+ float2 result=padded(float3(uv,0),size).xy;
+ if(((size.w>>24)&15)==1) result.y=.5;
+ return result;
+}
+float3 texel_coord(uint stage,float3 dir) {
+ uint4 size=extent[stage];if(!size.x) return dir;
+ if(stages[stage].x==2 || stages[stage].x==8 || stages[stage].x==13) return padded(dir,size);
+ // Project into the interior of the selected cubemap face.
+ float3 a=abs(dir);uint axis=a.x>=max(a.y,a.z)?0:a.y>=a.z?1:2;
+ float sign=dir[axis]<0?-1:1;
+ float2 face=axis==0?float2(-sign*dir.z,-dir.y):axis==1?float2(dir.x,sign*dir.z):float2(sign*dir.x,-dir.y);
+ face=texel_coord(stage,face/max(a[axis],1e-30)*.5+.5)*2-1;
+ return axis==0?float3(sign,-face.y,-face.x*sign):axis==1?float3(face.x,sign,face.y*sign):float3(face.x*sign,-face.y,sign);
+}
+#define TEXCOORD(N,UV) texel_coord(N,UV)
+#else
+#define TEXCOORD(N,UV) UV
+#endif
 #ifdef FILTER_CUSTOM_BORDER
 SamplerState white0:register(s4);SamplerState white1:register(s5);SamplerState white2:register(s6);SamplerState white3:register(s7);
 float4 border_rgba(uint c) {return float4((c>>16)&255,(c>>8)&255,c&255,c>>24)/255.0;}
-#define SAMPLE_STAGE_TEXTURE(N,T,UV,V) { V=T.Sample(sm##N,UV); \
- [branch] if(stages[N].w&4) { V=lerp(V,T.Sample(white##N,UV),border_rgba(borders[N])); } }
+#define SAMPLE_STAGE_TEXTURE(N,T,UV,V) { V=T.Sample(sm##N,TEXCOORD(N,UV)); \
+ [branch] if(stages[N].w&4) { V=lerp(V,T.Sample(white##N,TEXCOORD(N,UV)),border_rgba(borders[N])); } }
 #else
-#define SAMPLE_STAGE_TEXTURE(N,T,UV,V) { V=T.Sample(sm##N,UV); }
+#define SAMPLE_STAGE_TEXTURE(N,T,UV,V) { V=T.Sample(sm##N,TEXCOORD(N,UV)); }
 #endif
 float4 finish(float4 result,float2 position) {
+ [branch] if(coverage.w&1) {
+  uint2 pixel=uint2(position)/(coverage.w>>8);
+  bool inside=false;
+  [unroll] for(int w=0;w<4;w++) {
+   uint4 bounds=windows[w];
+   bool4 hit=(pixel.xyxy>=(bounds&4095)) && (pixel.xyxy<=(bounds>>16));
+   inside=inside || all(hit.xy) || all(hit.zw);
+  }
+  if(inside==((coverage.w&2)!=0)) discard;
+ }
  // Common geometry keeps full coverage. Changed representations occupy
  // complementary samples, retaining their original depth and blend state.
  [branch] if((coverage.x&coverage.y)!=0xFFFFFFFF) {
@@ -63,7 +103,18 @@ float4 finish(float4 result,float2 position) {
  float a=round(saturate(result.a)*255);uint func=controls.w;
  bool accepted=func==0x207 || (func==0x201 && a<alpha.x) || (func==0x202 && a==alpha.x) ||
   (func==0x203 && a<=alpha.x) || (func==0x204 && a>alpha.x) || (func==0x205 && a!=alpha.x) || (func==0x206 && a>=alpha.x);
- if(!accepted) discard;return result;
+ if(!accepted) discard;
+ // Some UNORM outputs store 0.5 as 127 even when the alpha test passed
+ // against 128. Use the tested precision on direct, unblended RGBA8 writes.
+ if(coverage.w&64) return float4(round(saturate(result.rgb)*255),a)/255;
+ [branch] if(coverage.w&4) {
+  // Use a centred ordered threshold in units of the destination's RGB565 steps.
+  uint2 xy=uint2(position)/(coverage.w>>8);
+  uint x=xy.x^xy.y;
+  uint rank=((x&1)<<3)|((xy.y&1)<<2)|(x&2)|((xy.y&2)>>1);
+  result.rgb+=((rank+0.5)/16.0-0.5)/float3(31,63,31);
+ }
+ return result;
 }
 struct R {float4 fog,c,s,t0,t1,t2,t3,r0,r1,sum,ef;};
 float4 mapped(float4 v,uint word) {
@@ -102,6 +153,59 @@ void write_alpha(inout R r,uint destination,float v) {
  if(destination==8) r.t0.a=v;if(destination==9) r.t1.a=v;if(destination==10) r.t2.a=v;if(destination==11) r.t3.a=v;
  if(destination==12) r.r0.a=v;if(destination==13) r.r1.a=v;
 }
+#ifdef EXTENDED_TEXTURE
+float2 hilo(float4 v) {
+ float4 bytes=round(saturate(v)*255);
+ return bytes.ag*256+bytes.rb;
+}
+float3 dot_input(float4 v,uint m) {
+ if(!m) return v.rgb;
+ float3 x=round(saturate(v.rgb)*255);
+ if(m==1) return (x-128)/127;
+ if(m==2) return (x+.5-(x>=128?256:0))/127.5;
+ if(m==3) return (x-(x>=128?256:0))/127;
+ float2 pair=hilo(v);
+ if(m==4) return float3(pair/65535,1);
+ if(m==5) pair=(pair-32768)/32767;
+ else {
+  pair-=pair>=32768?65536:0;
+  pair=m==6?(pair+.5)/32767.5:pair/32767;
+ }
+ return float3(pair,sqrt(saturate(1-dot(pair,pair))));
+}
+float3 previous_dot(R r,uint stage) {
+ return dot_input(source(r,8+stages[stage].y,0,false),stages[stage].z>>4);
+}
+#define EXTEND_STAGE(N) \
+ else if(mode==6 || mode==7) { \
+  float4 value=source(r,8+stages[N].y,0,false);float2 delta=dot_input(value,3).bg; \
+  float4 mat=bump[max(1,N)-1]; \
+  float2 uv=coord.xy+float2(dot(mat.xy,delta),dot(mat.zw,delta)); \
+  SAMPLE_STAGE_TEXTURE(N,tx##N,uv,sampled) \
+  if(mode==7) sampled.rgb*=value.r*bump_scale[N]+bump_offset[N]; \
+ } else if(mode==8) { \
+  float2 eye=hilo(source(r,6+N,0,false))/65535,light=hilo(source(r,7+N,0,false))/65535; \
+  float3 st=float3(eye.y,light.y,eye.x-light.x);SAMPLE_STAGE_TEXTURE(N,vol##N,st,sampled) \
+ } else if(mode>=9 && mode!=15 && mode!=16) { \
+  float d=dot(coord.xyz,previous_dot(r,N));dots[N]=d; \
+  float2 pair=float2(dots[max(1,N)-1],d); \
+  if(mode==9) SAMPLE_STAGE_TEXTURE(N,tx##N,pair,sampled) \
+  else if(mode==10) {fragment_depth=pair.y==0?1:saturate(pair.x/pair.y);enabled=false;} \
+  else if(mode==17) {enabled=false;} \
+  else if(mode==13) SAMPLE_STAGE_TEXTURE(N,vol##N,dots.yzw,sampled) \
+  else { \
+   float3 n=dots.yzw; \
+   if(mode==11) n.z=dot(p.t3.xyz,previous_dot(r,3)); \
+   if(mode==12 || mode==18) { \
+    float3 eye=mode==12?float3(p.t1.w,p.t2.w,p.t3.w):factor0[0].rgb; \
+    n=2*n*dot(n,eye)/max(dot(n,n),1e-30)-eye; \
+   } \
+   SAMPLE_STAGE_TEXTURE(N,cube##N,n,sampled) \
+  } \
+ }
+#else
+#define EXTEND_STAGE(N)
+#endif
 // Texture inputs are signature registers and cannot be indexed dynamically in
 // shader model 5. Expand the four fixed slots before the compiler sees them.
 #define TEXTURE(N) { \
@@ -115,6 +219,7 @@ void write_alpha(inout R r,uint destination,float v) {
    if((clip&4)?coord.z>=0:coord.z<0) discard;if((clip&8)?coord.w>=0:coord.w<0) discard; \
   } else if(mode==3) SAMPLE_STAGE_TEXTURE(N,cube##N,coord.xyz,sampled) \
   else if(mode==2) SAMPLE_STAGE_TEXTURE(N,vol##N,coord.xyz/coord.w,sampled) \
+  EXTEND_STAGE(N) \
   else { \
    float2 uv=coord.xy/coord.w; \
    if(mode==15 || mode==16) { \
@@ -130,13 +235,32 @@ void write_alpha(inout R r,uint destination,float v) {
   r.t##N=sampled; \
  } \
 }
+#ifdef DEPTH_OUTPUT
+#define DEPTH_PARAMETER ,out float depth:SV_Depth
+#else
+#define DEPTH_PARAMETER
+#endif
+#ifdef PIXEL_LOGIC
+uint4 main(P p DEPTH_PARAMETER):SV_Target {
+#elif defined(DEPTH_OUTPUT)
+float4 main(P p DEPTH_PARAMETER):SV_Target {
+#else
 float4 main(P p):SV_Target {
+#endif
+ float4 dots=0;float fragment_depth=p.p.z;
  R r=(R)0;r.fog=float4(fog.rgb,saturate(p.fog));r.c=p.c;r.s=p.s;
  r.t0=r.t1=r.t2=r.t3=float4(0,0,0,1);
  TEXTURE(0) TEXTURE(1) TEXTURE(2) TEXTURE(3)
+#ifdef DEPTH_OUTPUT
+ depth=fragment_depth;
+#endif
  r.r0.a=stages[0].x?r.t0.a:1;
  // A separate build-time shader for each count removes unused stages.
+#ifdef EXTENDED_TEXTURE
+ [loop] for(uint stage=0;stage<(controls.x&255);++stage) {
+#else
  [unroll] for(uint stage=0;stage<COMBINER_COUNT;++stage) {
+#endif
   uint4 words=combiners[stage];uint cf=words.z>>12,af=words.w>>12;
   float3 c0=rgb(r,(words.x>>24)&255,stage,false),c1=rgb(r,(words.x>>16)&255,stage,false);
   float3 c2=rgb(r,(words.x>>8)&255,stage,false),c3=rgb(r,words.x&255,stage,false);
@@ -144,7 +268,8 @@ float4 main(P p):SV_Target {
   float a2=alp(r,(words.y>>8)&255,stage,false),a3=alp(r,words.y&255,stage,false);
   float3 cab=(cf&2)?dot(c0,c1).xxx:c0*c1,ccd=(cf&1)?dot(c2,c3).xxx:c2*c3;
   float aab=a0*a1,acd=a2*a3;
-  bool mux=(controls.x&0x100)?r.r0.a>=0.5:(uint(r.r0.a*255)&1)!=0;
+  int selector=int(round(r.r0.a*255));
+  bool mux=(controls.x&0x100)?selector>=128:(selector&1)!=0;
   float3 cs=(cf&4)?(mux?ccd:cab):cab+ccd;float asum=(af&4)?(mux?acd:aab):aab+acd;
   write_rgb(r,(words.z>>4)&15,outmap(float4(cab,0),cf).rgb);
   if(cf&0x80) write_alpha(r,(words.z>>4)&15,outmap(float4(cab,0),cf).b);
@@ -164,12 +289,16 @@ float4 main(P p):SV_Target {
   result=float4(rgb(r,controls.y&255,0,true)+lerp(rgb(r,(controls.y>>8)&255,0,true),
    rgb(r,(controls.y>>16)&255,0,true),rgb(r,(controls.y>>24)&255,0,true)),alp(r,(controls.z>>8)&255,0,true));
  }
+#ifdef PIXEL_LOGIC
+ return uint4(round(saturate(finish(result,p.p.xy))*((coverage.w&8)?float4(31,63,31,255):255)));
+#else
  return finish(result,p.p.xy);
+#endif
 })";
 }
 ID3DBlob* shader_blob(ShaderKind kind) {return new ShaderBlob(shader_binary(kind).bytes);}
 const char* shader_profile(ShaderKind kind) {
-    if(kind==ShaderKind::point_geometry) return "gs_5_0";
+    if(kind>=ShaderKind::point_geometry && kind<=ShaderKind::polygon_points) return "gs_5_0";
     if(kind==ShaderKind::launch ||
        kind==ShaderKind::flow_depth || kind==ShaderKind::flow_depth_ms ||
        (kind>=ShaderKind::ao_low && kind<=ShaderKind::ao_high)) return "cs_5_0";
@@ -181,10 +310,48 @@ const char* shader_profile(ShaderKind kind) {
        (kind>=ShaderKind::color && kind<=ShaderKind::modulate3d) ||
        (kind>=ShaderKind::layer_combiner0 && kind<=ShaderKind::layer_modulate3d) ||
        kind==ShaderKind::layer_begin || kind==ShaderKind::layer_begin_ms || kind==ShaderKind::ao_composite ||
-       kind==ShaderKind::feedback || kind==ShaderKind::feedback_ms) return "ps_5_0";
+        kind==ShaderKind::feedback || kind==ShaderKind::feedback_ms ||
+        (kind>=ShaderKind::remap && kind<=ShaderKind::logic_depth)) return "ps_5_0";
     return "vs_5_0";
 }
 std::string shader_source(ShaderKind kind) {
+    if(kind>=ShaderKind::extended && kind<=ShaderKind::logic_depth) {
+        std::string source="#define EXTENDED_TEXTURE\n";
+        if(kind>=ShaderKind::logic) source+="#define PIXEL_LOGIC\n";
+        if(kind==ShaderKind::extended_depth || kind==ShaderKind::logic_depth) source+="#define DEPTH_OUTPUT\n";
+        return source+std::string(combiner_source);
+    }
+    if(kind>=ShaderKind::pack565 && kind<=ShaderKind::unpack565_ms) {
+        const bool ms=kind==ShaderKind::pack565_ms || kind==ShaderKind::unpack565_ms;
+        const bool pack=kind==ShaderKind::pack565 || kind==ShaderKind::pack565_ms;
+        return std::format(R"(
+{}<{}> image:register(t0);
+{} main(float4 p:SV_Position,uint sample:SV_SampleIndex):SV_Target {{
+ uint4 mask=uint4(31,63,31,255);
+ return {};
+}})",ms?"Texture2DMS":"Texture2D",pack?"float4":"uint4",pack?"uint4":"float4",
+            std::string(pack?"uint4(round(":"float4(")+(ms?"image.Load(int2(p.xy),sample)":"image.Load(int3(p.xy,0))")+
+                (pack?"*mask))":"&mask)/mask"));
+    }
+    if(kind==ShaderKind::remap || kind==ShaderKind::remap_ms) {
+        std::string source=kind==ShaderKind::remap_ms?
+            "Texture2DMS<float4> image:register(t0);\n#define READ(p) image.Load(p,sample)\n":
+            "Texture2D<float4> image:register(t0);\n#define READ(p) image.Load(int3(p,0))\n";
+        return source+R"(
+cbuffer Layout:register(b0){uint width,height,scale,swizzled;float4 padding;}
+float4 main(float4 p:SV_Position,uint sample:SV_SampleIndex):SV_Target {
+ uint2 pixel=uint2(p.xy),xy=pixel/scale;
+ uint address=xy.y*width+xy.x,index=0,bit=1;
+ uint2 uv=0;
+ // Rectangular Morton order stops interleaving an axis once its bits run out.
+ [loop] for(uint k=1;k<max(width,height);k*=2) {
+  if(k<width) {if(xy.x&k) index|=bit;if(address&bit) uv.x|=k;bit*=2;}
+  if(k<height) {if(xy.y&k) index|=bit;if(address&bit) uv.y|=k;bit*=2;}
+ }
+ if(swizzled) uv=uint2(index%width,index/width);
+ return READ(uv*scale+pixel%scale);
+})";
+    }
     if(kind==ShaderKind::hdr_expand) return hdr_shader_source();
     if(kind==ShaderKind::copy_multisample || kind==ShaderKind::copy_multisample_stencil ||
        kind==ShaderKind::copy_surface || kind==ShaderKind::copy_surface_stencil) {
@@ -311,11 +478,25 @@ cbuffer Size:register(b0){uint width,height;uint2 padding;}
 struct O {float4 black:SV_Target0;float4 white:SV_Target1;float4 lower:SV_Target2;float4 upper:SV_Target3;};
 O main(P p) {O o;o.black=o.white=o.lower=o.upper=saturate(shade(p));return o;})";
     }
-    if(kind==ShaderKind::point_geometry) return R"(
-cbuffer Points:register(b4) {float4 point_info;}
+    if(kind>=ShaderKind::point_geometry && kind<=ShaderKind::polygon_points) {
+        std::string source=R"(
+cbuffer Raster:register(b4) {
+ float4 point_info;
+ uint4 shape; // primitive, provoking vertex, triangle count, enabled faces
+ float4 bias; // depth units, slope scale
+}
 struct P {float4 p:SV_Position;float4 c:COLOR0;float4 s:COLOR1;
  float4 t0:TEXCOORD0;float4 t1:TEXCOORD1;float4 t2:TEXCOORD2;float4 t3:TEXCOORD3;
  float fog:TEXCOORD4;float size:TEXCOORD5;};
+)";
+        if(kind==ShaderKind::flat_line) return source+R"(
+[maxvertexcount(2)]
+void main(line P input[2],inout LineStream<P> output) {
+ P a=input[0],b=input[1];
+ if(shape.y==1) {b.c=a.c;b.s=a.s;} else {a.c=b.c;a.s=b.s;}
+ output.Append(a);output.Append(b);
+})";
+        if(kind==ShaderKind::point_geometry) return source+R"(
 [maxvertexcount(4)]
 void main(point P input[1],inout TriangleStream<P> output) {
  P center=input[0];
@@ -328,6 +509,46 @@ void main(point P input[1],inout TriangleStream<P> output) {
   output.Append(corner);
  }
 })";
+        const bool edges=kind==ShaderKind::polygon_edges,points=kind==ShaderKind::polygon_points;
+        source+=edges?"[maxvertexcount(6)] void main(triangle P v[3],uint id:SV_PrimitiveID,inout LineStream<P> output) {":
+            points?"[maxvertexcount(12)] void main(triangle P v[3],uint id:SV_PrimitiveID,inout TriangleStream<P> output) {":
+                   "[maxvertexcount(3)] void main(triangle P v[3],uint id:SV_PrimitiveID,inout TriangleStream<P> output) {";
+        source+=R"(
+ float3 a=v[0].p.xyz/v[0].p.w,b=v[1].p.xyz/v[1].p.w-a,c=v[2].p.xyz/v[2].p.w-a;
+ float area=b.x*c.y-b.y*c.x;
+ if(!(shape.w&(area>0?1:2)) || area==0) return;
+ float2 slope=float2(b.z*c.y-c.z*b.y,b.x*c.z-c.x*b.z)/area*2*point_info.xy;
+ float dz=bias.x+bias.y*max(abs(slope.x),abs(slope.y));
+ uint provoking=shape.y==1?0:2;
+ if(shape.x==7 && shape.y==1) provoking=1;
+ if(shape.x==10) provoking=0;
+ // Omit diagonals introduced when a quad or polygon becomes triangles.
+ bool quad=shape.x==8 || shape.x==9;
+ if(quad && shape.y==2 && (id&1)) provoking=1;
+ bool first=quad?!(id&1):shape.x!=10 || id==0;
+ bool last=quad?(id&1)!=0:shape.x!=10 || id+1==shape.z;
+ [unroll] for(uint i=0;i<3;++i) {
+  if(shape.y!=0) {v[i].c=v[provoking].c;v[i].s=v[provoking].s;}
+  v[i].p.z+=dz*v[i].p.w;
+ }
+)";
+        if(edges) return source+R"(
+ if(first) {output.Append(v[0]);output.Append(v[1]);output.RestartStrip();}
+ output.Append(v[1]);output.Append(v[2]);output.RestartStrip();
+ if(last) {output.Append(v[2]);output.Append(v[0]);}
+})";
+        if(points) return source+R"(
+ [unroll] for(uint i=0;i<3;++i) {
+  if(!first && i<2) continue;
+  [unroll] for(uint j=0;j<4;++j) {
+   P p=v[i];p.p.xy+=(float2(j>>1,j&1)*2-1)*point_info.xy*p.p.w;
+   output.Append(p);
+  }
+  output.RestartStrip();
+ }
+})";
+        return source+"output.Append(v[0]);output.Append(v[1]);output.Append(v[2]);}";
+    }
     if(kind>=ShaderKind::color && kind<=ShaderKind::modulate3d) {
         // Exact reductions of pass-through and single-stage multiplication.
         // Keep the shared bindings/alpha comparison, with no register decoding.
@@ -341,6 +562,7 @@ void main(point P input[1],inout TriangleStream<P> output) {
     if(kind>=ShaderKind::combiner0 && kind<=ShaderKind::combiner8)
         return std::format("#define COMBINER_COUNT {}\n",unsigned(kind)-unsigned(ShaderKind::combiner0))+std::string(combiner_source);
     if(kind>=ShaderKind::fixed0 && kind<=ShaderKind::fixed6) return fixed_transform_source(unsigned(kind)-unsigned(ShaderKind::fixed0));
+    if(kind>=ShaderKind::lit0 && kind<=ShaderKind::lit6) return fixed_transform_source(unsigned(kind)-unsigned(ShaderKind::lit0),true);
     switch(kind) {
     case ShaderKind::passthrough:return R"(
 struct V {float4 p:POSITION;float4 c:COLOR0;float4 s:COLOR1;

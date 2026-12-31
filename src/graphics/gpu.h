@@ -23,6 +23,8 @@ public:
     bool busy();
     void wait();
     void wait_fence(std::uint32_t value,std::uint32_t issued);
+    std::uint32_t completed_cursor() const;
+    void remap_tile(std::uint32_t address,std::uint32_t size);
     void snapshot();
     void invalidate_memory(std::uint32_t address,std::uint32_t size); // Guest storage is being replaced or released.
     void capture_frame(const std::filesystem::path& directory,bool automated=false);

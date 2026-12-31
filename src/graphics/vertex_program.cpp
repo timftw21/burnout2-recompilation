@@ -167,7 +167,7 @@ void validate_fixed_transform(const FixedTransform& state) {
             throw std::runtime_error("Invalid NV097 texgen component");
     }
 }
-std::string fixed_transform_source(std::uint32_t skin) {
+std::string fixed_transform_source(std::uint32_t skin,bool lighting) {
     if(skin>6) throw std::runtime_error("Reserved NV097 skin mode");
     const auto matrix=[](std::string_view vector,unsigned row) {
         return std::format("float4(dot({},k[{}]),dot({},k[{}]),dot({},k[{}]),dot({},k[{}]))",
@@ -189,6 +189,53 @@ std::string fixed_transform_source(std::uint32_t skin) {
 float qw=(asuint(q.w)&0x80000000) ? clamp(q.w,-asfloat(0x5F800000),-asfloat(0x1F800000)) : clamp(q.w,asfloat(0x1F800000),asfloat(0x5F800000));
 o[0]=float4(q.xy/qw+k[59].xy,q.z/qw,qw);
 o[3]=v[3];o[4]=v[4];o[5]=v[5];
+)";
+    if(lighting) body+=R"(
+uint lights=uint(k[98].x),sources=uint(k[98].y),control=uint(k[98].z);
+float4 mat[4];
+[unroll] for(uint slot=0;slot<4;++slot) {
+ uint src=(sources>>(slot*2))&3;
+ mat[slot]=src==1?v[3]:src==2?v[4]:float4(1,1,1,1);
+}
+float3 diffuse=k[96].rgb;
+if((sources&3) && (sources&12)) diffuse=mat[0].rgb+mat[1].rgb*k[97].rgb;
+else if(sources&15) diffuse+=((sources&3)?mat[0].rgb:mat[1].rgb)*k[97].rgb;
+float3 specular=0;
+float3 viewDir=(control&65536)?normalize(-eye.xyz):float3(0,0,1);
+[loop] for(uint i=0;i<8;++i) {
+ uint type=(lights>>(2*i))&3;
+ if(!type) continue;
+ uint base=100+9*i;
+ float3 direction,halfVector;
+ float attenuation=1;
+ if(type==1) {
+  direction=normalize(k[base+4].xyz);
+  halfVector=(control&65536)?normalize(direction+viewDir):k[base+3].xyz;
+ } else {
+  float3 delta=k[base+7].xyz-eye.xyz;
+  float distance=length(delta);
+  if(distance>k[base].w) continue;
+  direction=delta/max(distance,1e-30);
+  halfVector=normalize(direction+viewDir);
+  attenuation=rcp(dot(k[base+8].xyz,float3(1,distance,distance*distance)));
+  if(type==3) {
+   float t=dot(k[base+6],float4(direction,1));float3 cone=k[base+5].xyz;
+   if(t<=max(0,-cone.x)) continue;
+   float d=cone.y*t+cone.z;
+   attenuation*=d==0?1:saturate((t+cone.x)/d);
+  }
+ }
+ float n=max(0,dot(normal,direction));
+ diffuse+=attenuation*(mat[1].rgb*k[base].rgb+mat[2].rgb*k[base+1].rgb*n);
+ float h=max(0,dot(normal,halfVector));
+ if(k[98].w && n>0 && h>-k[99].x) {
+  float d=k[99].y*h+k[99].z;
+  float f=d==0?10000:clamp((h+k[99].x)/d,0,10000);
+  specular+=attenuation*mat[3].rgb*k[base+2].rgb*f;
+ }
+}
+o[3]=float4(diffuse+((control&1)?0:specular),(sources&48)?mat[2].a:k[96].w);
+o[4]=!k[98].w?float4(0,0,0,1):((control&1)?float4(specular,(control&131072)?mat[3].a:1):v[4]);
 )";
     for(unsigned stage=0;stage<4;++stage) {
         body+=std::format("float4 tex{}=v[{}];\n",stage,9+stage);
@@ -222,7 +269,7 @@ if(fixed_flags.y) {
  o[6].x=clamp((attenuation+point_params[1].z)*point_params[0].w+point_params[1].w,minimum,maximum);
 }
 )";
-    return draw_source(body,0,96);
+    return draw_source(body,0,lighting?192:96);
 }
 VertexProgram normalize_vertex_program(const VertexProgram& program) {
     if(program.start>=program.tokens.size()) throw std::runtime_error("NV2A vertex start exceeds 136 slots");

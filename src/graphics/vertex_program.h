@@ -14,7 +14,7 @@ struct VertexProgram {
 };
 struct FixedTransform {
     std::uint32_t skin=0;
-    bool normalize=false,fog=false;
+    bool normalize=false,fog=false,lighting=false;
     std::uint32_t fog_source=6;
     std::array<std::array<std::uint32_t,4>,4> texgen{};
     std::array<bool,4> texture_matrix{};
@@ -33,6 +33,6 @@ struct VertexTranslation {
 VertexTranslation translate_vertex_program(const VertexProgram&,bool launch=false);
 VertexProgram normalize_vertex_program(const VertexProgram&);
 std::span<const VertexProgram> screen_vertex_programs(); // Verified SDK XYZ/XYZRHW passthrough records.
-std::string fixed_transform_source(std::uint32_t skin);
+std::string fixed_transform_source(std::uint32_t skin,bool lighting=false);
 void validate_fixed_transform(const FixedTransform&);
 }

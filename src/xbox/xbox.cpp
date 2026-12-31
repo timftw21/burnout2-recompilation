@@ -230,14 +230,16 @@ struct Xbox::State {
     std::string boundary;
     std::uint32_t next_handle=0x100,next_thread=4,heap_begin=0,gdt=0,kernel_cursor=0x1000,tick_address=0,shutdown_head=0;
     std::uint32_t thread_type=0,event_type=0,semaphore_type=0,file_type=0;
-    std::uint32_t flicker_filter=0;
+    static constexpr std::uint32_t video_registers=0xFD000000,display=0x002256C0+0x17F8;
+    std::array<std::byte,0x24> video_clock{};
+    std::uint32_t flicker_filter=0,saved_display=0;
     bool luma_filter=false;
     std::vector<std::uint32_t> shutdown_registrations;
     std::size_t next_runnable=0;
     std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point quantum_due;
     std::chrono::steady_clock::time_point video_started;
-    std::uint64_t video_ticks=0,vblank_callbacks=0;
+    std::uint64_t video_ticks=0,video_signals=0,vblank_callbacks=0;
     GameTiming game_timing;
     bool loading_frame=false;
     Presentation presentation;
@@ -276,6 +278,7 @@ struct Xbox::State {
     std::vector<WorldSection> world_sections;
     WorldView world_view;
     HudLayout hud_layout;
+    float hud_canvas_scale=1;
     std::vector<WorldRecord> world_draws;
     std::vector<std::uint64_t> world_coverage;
     std::vector<unsigned> world_handoff_draws,world_handoff_backgrounds;
@@ -329,6 +332,7 @@ struct Xbox::State {
         if(this->host.draw_distance!=1 && this->host.draw_distance!=2 && this->host.draw_distance!=4)
             throw std::runtime_error("Draw distance must be 1x, 2x or 4x.");
         if(this->host.camera_fov<50 || this->host.camera_fov>150) throw std::runtime_error("Camera FOV must be 50-150 percent.");
+        update_hud_settings();
         if(this->host.draw_distance>1) {
             world_storage.resize(64U*1024*1024+4096);
             memory.map(world_base&0x7FFFFFFF,world_storage);memory.map(world_base,world_storage);
@@ -389,7 +393,7 @@ struct Xbox::State {
         bind<207>(); bind<210>(); bind<211>(); bind<215>(); bind<218>(); bind<219>(); bind<226>(); bind<236>();
         bind<327>();bind<328>();
         bind<335>();bind<336>();bind<337>();bind<340>();bind<260>();bind<308>();
-        bind<2>();
+        bind<1>();bind<2>();bind<3>();bind<4>();
         for(const auto& section:image.sections) {
             memory.store<std::uint32_t>(section.header_address+24,section.preloaded()?1:0);
             for(const auto pointer:{section.head_reference,section.tail_reference}) if(pointer) memory.store<std::uint16_t>(pointer,0);
@@ -609,7 +613,7 @@ struct Xbox::State {
         cpu.script_events=script_runtime?&script_runtime->events():nullptr;
         if(!host.imported_tracks.empty()) cpu.world_materials=&imported.materials;
         if(!world_storage.empty()) cpu.world_view=&world_view;
-        hud_layout.enabled=host.widescreen();hud_layout.pixel_scale=float(std::max(1U,host.resolution_scale));cpu.hud_layout=&hud_layout;
+        cpu.hud_layout=&hud_layout;
         cpu.profile=host.performance && host.performance->active()?host.performance:nullptr;
         cpu.preempt=[](Cpu& cpu) {
             auto& host=*static_cast<State*>(cpu.kernel->context);
@@ -828,21 +832,41 @@ struct Xbox::State {
         const auto ns=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now-video_started).count());
         const auto ticks=(ns/1000000000)*60+(ns%1000000000)*60/1000000000;
         if(ticks==video_ticks) return;
-        video_ticks=ticks;
-        const auto routine=memory.load<std::uint32_t>(0x002256C0+0x1988);
-        if(!routine) return;
+        // The event at 21D0E8 can release a waiter even when the callback
+        // cannot interrupt a thread yet. Signal it only once per field.
+        if(ticks!=video_signals) {
+            video_signals=ticks;
+            memory.store<std::uint32_t>(display+0x198,1);
+        }
+        const auto routine=memory.load<std::uint32_t>(display+0x190);
+        const auto flips=static_cast<std::uint32_t>(gpu->stats().flips);
+        const auto advance=[&](std::uint64_t count) {
+            const auto field=memory.load<std::uint32_t>(display+0x1C0)+static_cast<std::uint32_t>(count);
+            video_ticks+=count;
+            memory.store<std::uint32_t>(display+0x1C0,field);
+            memory.store<std::uint32_t>(display+0x1BC,flips);
+            return field;
+        };
+        if(!routine) {advance(ticks-video_ticks);return;}
         for(auto& thread:threads) {
             if(thread->state==ThreadState::ended || thread->suspended || !(thread->cpu.flags&0x200) ||
                memory.load<std::uint8_t>(thread->tib+0x24)>1) continue;
+            // Deliver one pending field per scheduler visit. 21D061 reports
+            // a completed flip (1) or a missed scheduled flip (2).
+            auto flags=std::uint32_t(memory.load<std::uint32_t>(display+0x1BC)!=flips);
+            const auto field=advance(1);
+            if(!flags && field==memory.load<std::uint32_t>(display+0x1C4)) {
+                memory.store<std::uint32_t>(display+0x1C4,field+1);flags=2;
+            }
             current=thread.get();
             auto callback=thread->cpu;callback.preempt=nullptr;
             callback.floating.active=false;callback.floating.host_context=nullptr;
             callback.registers[esp]-=64;
             const auto stack=callback.registers[esp],data=stack+32;
             memory.store<std::uint32_t>(stack,return_sentinel);memory.store<std::uint32_t>(stack+4,data);
-            memory.store<std::uint32_t>(data,static_cast<std::uint32_t>(ticks));
-            memory.store<std::uint32_t>(data+4,static_cast<std::uint32_t>(gpu->stats().flips));
-            memory.store<std::uint32_t>(data+8,0);
+            memory.store<std::uint32_t>(data,field);
+            memory.store<std::uint32_t>(data+4,flips);
+            memory.store<std::uint32_t>(data+8,flags);
             const auto prior=memory.load<std::uint8_t>(thread->tib+0x24);memory.store<std::uint8_t>(thread->tib+0x24,2);
             try {
                 invoke_native(callback,memory,routine);
@@ -2417,6 +2441,14 @@ struct Xbox::State {
         }
         found->applied=extended;world_camera=camera;world_original_far=found->original;
     }
+    void update_hud_settings() {
+        // A live aspect change keeps the existing widgets. Always start from
+        // the game's canvas, which may already be narrowed for wide split-screen.
+        const auto max_scale=std::max(1.f,(16.f/9)/host.aspect);
+        hud_layout.scale=std::min(max_scale,(4.f/3)/host.aspect/hud_canvas_scale);
+        hud_layout.enabled=host.widescreen() || hud_layout.scale!=1;
+        hud_layout.pixel_scale=float(std::max(1U,host.resolution_scale));
+    }
     void enhancement(Cpu& cpu,std::uint32_t address) {
         switch(address) {
         case 0x9B380:traffic_wheel_coverage.fill(UINT64_MAX);break;
@@ -2435,11 +2467,9 @@ struct Xbox::State {
             hud_layout.root_x=std::bit_cast<float>(memory.load<std::uint32_t>(root+0x20));
             hud_layout.root_scale=std::bit_cast<float>(memory.load<std::uint32_t>(root+0x28));
             const auto native_scale=hud_layout.root_scale*640/memory.load<std::uint32_t>(0x443EC4);
-            // The native wide split-screen canvas is already sized for 16:9.
-            // On narrower displays its widgets need to expand around their anchors.
             if(!(native_scale>0) || !std::isfinite(native_scale)) throw NativeBoundary(address,"invalid HUD canvas scale");
-            const auto max_scale=std::max(1.f,(16.f/9)/host.aspect);
-            hud_layout.scale=host.widescreen()?std::min(max_scale,(4.f/3)/host.aspect/native_scale):1;
+            hud_canvas_scale=native_scale;
+            update_hud_settings();
             break;
         }
         case 0x81158:case 0x81369:case 0x817F7:
@@ -2498,18 +2528,18 @@ struct Xbox::State {
             preload(memory.load<std::uint32_t>(0x4CB6C0));
         }
     }
-    void graphics_helper(Cpu& cpu,std::uint32_t entry,std::uint32_t return_pc,std::span<const std::uint32_t> arguments={}) {
+    void graphics_helper(Cpu& cpu,std::uint32_t entry,std::uint32_t return_pc,std::span<const std::uint32_t> arguments={},
+                         std::uint32_t object=0x002256C0,bool caller_cleanup=false) {
         const auto registers=cpu.registers;
         const auto flags=cpu.flags,pc=cpu.eip;
-        // Execute original SDK setup through its AOT entry, with the return address
-        // of the original initializer's call site. Keep the public caller's stack.
+        // Preserve the SDK call site's return PC and calling convention.
         const auto stack=registers[esp]-0x400-static_cast<std::uint32_t>(arguments.size()*4);
         memory.store<std::uint32_t>(stack,return_pc);
         for(unsigned i=0;i<arguments.size();++i) memory.store<std::uint32_t>(stack+4+i*4,arguments[i]);
-        cpu.registers[esp]=stack;cpu.registers[ecx]=0x002256C0;
+        cpu.registers[esp]=stack;cpu.registers[ecx]=object;
         invoke_native(cpu,memory,entry);
-        if(cpu.eip!=return_pc || cpu.registers[esp]!=stack+4+arguments.size()*4)
-            throw NativeBoundary(entry,"original graphics initializer helper has an unexpected ABI");
+        if(cpu.eip!=return_pc || cpu.registers[esp]!=stack+4+(caller_cleanup?0:arguments.size()*4))
+            throw NativeBoundary(entry,"original graphics helper has an unexpected ABI");
         const auto result=cpu.registers[eax];
         cpu.registers=registers;cpu.registers[eax]=result;cpu.flags=flags;cpu.eip=pc;
     }
@@ -2568,10 +2598,26 @@ struct Xbox::State {
             if(host.flip) host.flip();
         };
         if(host.performance && host.performance->active()) gpu->performance(host.performance);
+        memory.store<std::uint32_t>(0x225218,memory.load<std::uint32_t>(0x225218)|0xFF7F7F);
+        // 21DF2D creates two initially signalled notification events. The
+        // original mode switch also programs the DAC clock at 21DF17.
+        dispatcher(display+0x194,0,16,1);
+        dispatcher(display+0x1A4,0,16,1);
+        memory.map(video_registers+0x680680,video_clock);
+        memory.store<std::uint32_t>(display,video_registers);
+        memory.store<std::uint32_t>(context+0x51C,video_registers);
+        memory.store<std::uint32_t>(0x22520C,video_registers);
         memory.store<std::uint32_t>(context+0x534,0x40);
         graphics_helper(cpu,0x00219BC0,0x0021A811);
         const std::array presentation{parameters};
         graphics_helper(cpu,0x00219EA0,0x0021A822,presentation);
+        if(static_cast<std::int32_t>(cpu.registers[eax])<0) {finish(cpu,4,cpu.registers[eax]);return;}
+        // 21A82A..21A862 resolves the actual pitch and selects an entry
+        // from the SDK's video mode table in the device's display object.
+        graphics_helper(cpu,0x00215990,0x0021A83A,std::array{memory.load<std::uint32_t>(context+0x15F8)});
+        const std::array mode{width,height,memory.load<std::uint32_t>(parameters+44),
+            memory.load<std::uint32_t>(parameters+40),format,memory.load<std::uint32_t>(parameters+48),cpu.registers[eax]};
+        graphics_helper(cpu,0x0021C7B8,0x0021A860,mode,context+0x17F8);
         if(static_cast<std::int32_t>(cpu.registers[eax])<0) {finish(cpu,4,cpu.registers[eax]);return;}
         const std::array shader{2U};
         memory.store<std::uint32_t>(context+0x37C,0x002244C8);
@@ -2600,6 +2646,65 @@ struct Xbox::State {
         if(gpu_cursor<ring_begin || end<gpu_cursor || end>ring_end) throw std::runtime_error("Original GPU submission left its push-buffer ring");
         if(end!=gpu_cursor) {gpu->submit(gpu_cursor,end,flush);gpu_cursor=end;}
         if(flush && memory.load<std::uint32_t>(0x00225210)) {gpu->wait();memory.store<std::uint32_t>(context+8,flags|0x2000);}
+    }
+    void wait_graphics_fence(Cpu& cpu,std::uint32_t value,std::uint32_t flags) {
+        constexpr std::uint32_t device=0x002256C0;
+        const auto field=[&](unsigned offset){return memory.load<std::uint32_t>(device+offset);};
+        gpu->busy();
+        const auto issued=field(0x2C),completed=memory.load<std::uint32_t>(field(0x30));
+        if(issued-value>=issued-completed) return;
+        if(value==issued) graphics_helper(cpu,0x0021AFD0,0x0021B0AF,std::array{0U});
+        // The SDK resolves both the 64 recent tokens and older ring entries,
+        // rejecting entries whose push-buffer storage has been overwritten.
+        cpu.registers[eax]=value;
+        graphics_helper(cpu,0x0021ACE0,0x0021B0B8);
+        const auto record=cpu.registers[eax];
+        if(!record) return;
+        const auto distance=[&] {
+            // 21AC70 measures bytes around the ring. Native submissions have
+            // no hardware GET register, so use the last retired semaphore.
+            if(!gpu->busy() && gpu_cursor==field(0)) return 0U;
+            const auto cursor=field(0),wrap=field(0x40);
+            const auto linear=[&](unsigned p){return p<=cursor?p+wrap:p;};
+            const auto read=gpu->completed_cursor();
+            const auto bytes=linear(memory.load<std::uint32_t>(record+4))-linear(read?read:gpu_cursor);
+            if(std::int32_t(bytes)<0) return 0U;
+            const auto extra=memory.load<std::uint32_t>(record+8)-field(0x2010);
+            return bytes+(std::int32_t(extra)<0?0:extra);
+        };
+        const auto notify=[&](bool short_wait) {
+            const auto callback=field(0x15DC);
+            if(!callback) return;
+            memory.store<std::uint32_t>(device+0x15E0,value);
+            graphics_helper(cpu,callback,short_wait?0x21B16D:0x21B0E9,
+                std::array{flags|(short_wait?0x80000000U:0U)},device,true);
+        };
+        bool interrupt=distance()>=0x2400;
+        if(interrupt && field(0x15DC)) {notify(false);interrupt=distance()>=0x2000;}
+        if(interrupt) {
+            // 21AFD0 reserves two packets after the semaphore. The native
+            // event query supplies the interrupt even for a translated packet.
+            const auto packet=memory.load<std::uint32_t>(record+4);
+            memory.store<std::uint32_t>(device+0x19A0,0);
+            if(!(flags&8)) {
+                memory.store<std::uint32_t>(packet+8,0x40110);
+                memory.store<std::uint32_t>(packet+12,0);
+            }
+            memory.store<std::uint32_t>(packet+16,0x40100);
+            memory.store<std::uint32_t>(packet+20,5);
+            if(distance()<0x2000) {
+                for(unsigned offset:{8U,16U}) {
+                    memory.store<std::uint32_t>(packet+offset,0x40100);
+                    memory.store<std::uint32_t>(packet+offset+4,0);
+                }
+                value=memory.load<std::uint32_t>(record);
+                interrupt=false;
+            }
+        }
+        if(!interrupt) notify(true);
+        submit_graphics();
+        gpu->wait_fence(value,field(0x2C));
+        if(interrupt) memory.store<std::uint32_t>(device+0x19A0,1);
     }
     void platform(Cpu& cpu,std::uint32_t address) {
         if(address==0x000E03BE) {
@@ -2631,17 +2736,7 @@ struct Xbox::State {
                 if(!gpu) throw std::runtime_error("Original graphics API precedes native GPU creation");
                 if(address==0x00216870) {finish(cpu,0,gpu->busy()?1:0);return;}
                 if(address==0x0021B080) {
-                    const auto value=argument(cpu,0);
-                    gpu->busy();
-                    auto issued=memory.load<std::uint32_t>(context+0x2C);
-                    const auto completed=memory.load<std::uint32_t>(memory.load<std::uint32_t>(context+0x30));
-                    if(issued-value<issued-completed) {
-                        // The SDK inserts the current fence before waiting if
-                        // the caller supplied the next, not yet emitted value.
-                        if(value==issued) graphics_helper(cpu,0x0021AFD0,0x0021B0AF,std::array{0U});
-                        submit_graphics();issued=memory.load<std::uint32_t>(context+0x2C);
-                        gpu->wait_fence(value,issued);
-                    }
+                    wait_graphics_fence(cpu,argument(cpu,0),argument(cpu,1));
                     finish(cpu,8);return;
                 }
                 if(address==0x0021AE80) {
@@ -2661,7 +2756,8 @@ struct Xbox::State {
                     throw std::runtime_error("Invalid original push-buffer reservation");
                 auto next=cursor;
                 if(maximum+0x204>end-cursor) {
-                    submit_graphics();next=begin;gpu_cursor=begin;memory.store<std::uint32_t>(context,next);
+                    submit_graphics();memory.store<std::uint32_t>(context+0x40,cursor-begin);
+                    next=begin;gpu_cursor=begin;memory.store<std::uint32_t>(context,next);
                 }
                 memory.store<std::uint32_t>(context+4,std::min(end,next+maximum)-0x204);
                 finish(cpu,8,next);return;
@@ -2673,20 +2769,25 @@ struct Xbox::State {
             if(!graphics || index>=8) throw NativeBoundary(address,"invalid native graphics tile mapping");
             constexpr std::uint32_t context=0x002256C0;
             const auto cache=context+0x1694+index*24;
-            if(!tile || !memory.load<std::uint32_t>(tile+4)) std::memset(memory.access(cache,24),0,24);
-            else {
+            std::array<std::uint32_t,6> descriptor{};
+            if(tile && memory.load<std::uint32_t>(tile+4)) {
                 const auto pointer=memory.load<std::uint32_t>(tile+4),size=memory.load<std::uint32_t>(tile+8);
                 const auto pitch=memory.load<std::uint32_t>(tile+12);
                 if(!size || !pitch || (pitch&63U) || allocation(pointer)==allocations.end())
                     throw NativeBoundary(address,"graphics tile requires native backing storage and an aligned pitch");
                 memory.access(pointer,size);
-                if(graphics->stats().draws) throw NativeBoundary(address,"changing a submitted tile requires resource migration");
-                // D3D11 owns layout and tiling. Preserve the original SDK's tile
-                // descriptor and its visible GetTile state over native storage.
-                std::memmove(memory.access(cache,24),memory.access(tile,24),24);
-                if(!(memory.load<std::uint32_t>(tile)&0x80000000U)) {
-                    memory.store<std::uint32_t>(cache+16,0);memory.store<std::uint32_t>(cache+20,0);
+                std::memcpy(descriptor.data(),memory.access(tile,24),24);
+                if(!(descriptor[0]&0x80000000U)) descriptor[4]=descriptor[5]=0;
+            }
+            std::array<std::uint32_t,6> prior{};
+            std::memcpy(prior.data(),memory.access(cache,24),24);
+            if(descriptor!=prior) {
+                if(gpu) {
+                    submit_graphics(false);
+                    if(prior[1]) gpu->remap_tile(prior[1],prior[2]);
+                    if(descriptor[1]) gpu->remap_tile(descriptor[1],descriptor[2]);
                 }
+                std::memcpy(memory.access(cache,24),descriptor.data(),24);
             }
             finish(cpu,8);return;
         }
@@ -3650,16 +3751,33 @@ struct Xbox::State {
             const auto found=object_references.find(address);
             if(found==object_references.end() || !found->second) throw NativeBoundary(cpu.eip,"object dereferenced without a native reference");
             --found->second;release_object(address);finish(cpu,0);
+        } else if constexpr(Ordinal==1) {
+            finish(cpu,0,saved_display);
         } else if constexpr(Ordinal==2) {
             const auto option=argument(cpu,1),parameter=argument(cpu,2);
             if(option==6) // AV_PACK_STANDARD | AV_STANDARD_NTSC_M | AV_FLAGS_60Hz.
                 memory.store<std::uint32_t>(argument(cpu,3),0x00400101|(host.widescreen()?0x00010000U:0U));
+            else if(option==9 && !parameter) {} // D3D11 already presents an unblanked image.
             else if(option==11 && parameter<=5) flicker_filter=parameter;
             else if(option==14) luma_filter=parameter!=0;
+            else if(option==15) memory.store<std::uint32_t>(argument(cpu,3),static_cast<std::uint32_t>(video_signals&1));
             else throw NativeBoundary(cpu.eip,"native TV encoder option is unbound");
             // Preserve encoder controls. The D3D11 image is taken before the
             // original console's analog television filtering stage.
             finish(cpu,16);
+        } else if constexpr(Ordinal==3) {
+            // 221BB8 switches on a field boundary. The host swap chain is
+            // already sized, so this completes in a single AvSetDisplayMode step.
+            const auto pitch=memory.load<std::uint32_t>(display+4);
+            const bool half_pitch=(memory.load<std::uint32_t>(display+0x1B4)&0x01000000)!=0;
+            if(!graphics_initialized || argument(cpu,0)!=video_registers || argument(cpu,1) ||
+               argument(cpu,2)!=memory.load<std::uint32_t>(display+8) ||
+               argument(cpu,3)!=memory.load<std::uint32_t>(display+12) ||
+               argument(cpu,4)!=(half_pitch?pitch/2:pitch))
+                throw NativeBoundary(cpu.eip,"unexpected display mode switch");
+            finish(cpu,24,0);
+        } else if constexpr(Ordinal==4) {
+            saved_display=argument(cpu,0);finish(cpu,4);
         } else if constexpr(Ordinal==24) {
             const auto index=argument(cpu,0);
             // The compatibility profile owns these settings; they are not a dump
@@ -3771,8 +3889,8 @@ struct Xbox::State {
             }
             for(const auto& [address,timer]:timers) earliest=std::min(earliest,timer.due);
             if(pending_io_count) earliest=std::min(earliest,now+std::chrono::milliseconds(1));
-            if(graphics_initialized && memory.load<std::uint32_t>(0x002256C0+0x1988))
-                earliest=std::min(earliest,video_started+std::chrono::nanoseconds(((video_ticks+1)*1000000000+59)/60));
+            if(graphics_initialized)
+                earliest=std::min(earliest,video_started+std::chrono::nanoseconds(((video_signals+1)*1000000000+59)/60));
             if(!selected) {
                 if(!pending) break;
                 if(earliest==std::chrono::steady_clock::time_point::max()) { boundary="All native guest threads are waiting without a signal source"; break; }
@@ -3887,8 +4005,8 @@ void Xbox::settings(const GameSettings& settings) {
         s.world_view.manager=0;s.world_view.blending=s.world_view.props_blending=false;s.world_handoffs={};
         s.world_prepare_pending=settings.draw_distance>1;
     }
-    host.draw_distance=settings.draw_distance;s.hud_layout.enabled=host.widescreen();
-    host.resolution_scale=settings.resolution_scale;s.hud_layout.pixel_scale=float(std::max(1U,settings.resolution_scale));
+    host.draw_distance=settings.draw_distance;host.resolution_scale=settings.resolution_scale;
+    s.update_hud_settings();
     host.camera_fov=settings.camera_fov;host.loop_track=settings.loop_track;
     host.smooth_effects=settings.smooth_effects;
     if(s.audio) s.audio->smooth_effects(host.smooth_effects);

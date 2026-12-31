@@ -140,10 +140,20 @@ void validate_fragment(const RenderState& state) {
     }
     for(unsigned i=0;i<4;++i) {
         const auto mode=state.texture_modes[i];
-        if(mode!=0 && mode!=1 && mode!=2 && mode!=3 && mode!=4 && mode!=5 && mode!=15 && mode!=16)
-            throw std::runtime_error("Texture shader mode is not supported yet: "+hex32(mode));
+        // Each texture instruction is legal only in certain NV2A stages.
+        static constexpr unsigned allowed[]={15,15,15,15,15,15,14,14,12,12,12,4,8,8,8,14,14,6,8};
+        if(mode>=std::size(allowed) || !(allowed[mode]&(1U<<i)))
+            throw std::runtime_error("Invalid texture shader stage for mode "+hex32(mode));
         if(mode==5 && state.texture_clip[i]&~15U) throw std::runtime_error("Invalid texture clip-plane comparisons");
-        if((mode==15 || mode==16) && state.texture_sources[i]>=i) throw std::runtime_error("Dependent texture must read an earlier stage");
+        if(mode>=6 && mode!=8 && state.texture_sources[i]>=i) throw std::runtime_error("Dependent texture must read an earlier stage");
+    }
+}
+unsigned texture_dimension(unsigned mode) {
+    switch(mode) {
+    case 0:case 4:case 5:case 10:case 17:return 0;
+    case 2:case 8:case 13:return 2; // Volume.
+    case 3:case 11:case 12:case 14:case 18:return 3; // Cubemap.
+    default:return 1;
     }
 }
 unsigned simple_combiner(const RenderState& s) {
@@ -173,6 +183,8 @@ D3D11_BLEND blend_factor(std::uint32_t value) {
     case 0x304: return D3D11_BLEND_DEST_ALPHA; case 0x305: return D3D11_BLEND_INV_DEST_ALPHA;
     case 0x306: return D3D11_BLEND_DEST_COLOR; case 0x307: return D3D11_BLEND_INV_DEST_COLOR;
     case 0x308: return D3D11_BLEND_SRC_ALPHA_SAT;
+    case 0x8001: case 0x8003: return D3D11_BLEND_BLEND_FACTOR;
+    case 0x8002: case 0x8004: return D3D11_BLEND_INV_BLEND_FACTOR;
     default: throw std::runtime_error("Unsupported blend factor: " + hex32(value));
     }
 }
@@ -215,18 +227,22 @@ D3D11_STENCIL_OP stencil_operation(std::uint32_t value) {
     default:throw std::runtime_error("Unsupported stencil operation");
     }
 }
-using PipelineKey = std::array<std::uint32_t, 23>;
-PipelineKey pipeline_key(const RenderState& state,bool multisample) {
+bool polygon_shader(const RenderState& state) {
+    return state.primitive>=5 && (state.flat || state.front_mode!=0x1B02 || state.back_mode!=0x1B02 ||
+        (state.polygon_offset && std::trunc(state.polygon_offset_bias)!=state.polygon_offset_bias));
+}
+using PipelineKey = std::array<std::uint32_t, 25>;
+PipelineKey pipeline_key(const RenderState& state,bool multisample,unsigned scale) {
     PipelineKey key{};
     std::size_t i = 0;
     for (auto value : {std::uint32_t(state.blend), std::uint32_t(state.depth_test), std::uint32_t(state.depth_write),
-         std::uint32_t(state.cull && state.primitive!=1), std::uint32_t(state.front_ccw),
+         std::uint32_t(state.cull && state.primitive>=5), std::uint32_t(state.front_ccw),
          state.depth_function, state.blend_source, state.blend_destination, state.blend_equation,
-         state.cull_face, state.color_mask}) key[i++] = value;
+         state.cull_face, state.color_mask, state.logic_op, std::uint32_t(polygon_shader(state))}) key[i++] = value;
     for(auto value : {std::uint32_t(state.stencil_test),state.stencil_function,state.stencil_read_mask,state.stencil_write_mask,
         state.stencil_fail,state.stencil_depth_fail,state.stencil_pass,std::uint32_t(state.polygon_offset),
         std::bit_cast<std::uint32_t>(state.polygon_offset_scale),std::bit_cast<std::uint32_t>(state.polygon_offset_bias),std::uint32_t(state.scissor_test)}) key[i++]=value;
-    key[i]=std::uint32_t(multisample);return key;
+    key[i]=std::uint32_t(multisample)|(state.polygon_offset?scale<<1:0U);return key;
 }
 using SamplerKey=std::array<std::uint32_t,7>;
 std::uint32_t texture_border(const RenderState& state,unsigned stage) {
@@ -281,9 +297,13 @@ struct alignas(16) Constants {
     std::array<std::array<std::uint32_t,4>,4> stages;
     std::array<std::uint32_t,4> controls;
     std::array<std::uint32_t,4> coverage;
+    std::array<std::array<std::uint32_t,4>,4> windows;
+    std::array<std::array<std::uint32_t,4>,4> texture_extent;
 #ifndef _WIN32
     std::array<std::uint32_t,4> borders;
 #endif
+    std::array<Float4,3> bump_matrix;
+    Float4 bump_scale,bump_offset;
 };
 struct alignas(16) ProgramUniforms {
     // Pack the referenced rows against the viewport so the whole shader
@@ -307,9 +327,14 @@ bool same_uniforms(const ProgramUniforms& a,const ProgramUniforms& b,unsigned co
 }
 UINT uniform_bytes(unsigned count) {return count*sizeof(Float4)+sizeof(ProgramUniforms)-sizeof(VertexConstants);}
 UINT uniform_capacity(unsigned count) {return (uniform_bytes(count)+255)&~255U;}
-Constants fragment_constants(const RenderState& state,std::uint32_t feedback_phase) {
+Constants fragment_constants(const RenderState& state,std::uint32_t feedback_phase,unsigned scale,bool rgb565) {
     Constants values{};
-    values.coverage={std::uint32_t(state.coverage),std::uint32_t(state.coverage>>32),feedback_phase,0};
+    const auto raster=(state.clip_windows?1U:0U)|(state.exclude_windows?2U:0U)|(state.dither?4U:0U)|(rgb565?8U:0U)|
+        (!rgb565 && !state.blend && !state.logic_op?64U:0U);
+    values.coverage={std::uint32_t(state.coverage),std::uint32_t(state.coverage>>32),feedback_phase,raster|(scale<<8)};
+    if(state.clip_windows) values.windows=state.windows;
+    values.texture_extent=state.texture_extent;
+    values.bump_matrix=state.bump_matrix;values.bump_scale=state.bump_scale;values.bump_offset=state.bump_offset;
     for(unsigned i=0;i<8;++i) {
         values.factor0[i]=color(state.factor0[i]);values.factor1[i]=color(state.factor1[i]);
         values.combiners[i]={state.color_inputs[i],state.alpha_inputs[i],state.color_outputs[i],state.alpha_outputs[i]};
@@ -318,7 +343,11 @@ Constants fragment_constants(const RenderState& state,std::uint32_t feedback_pha
     values.fog=color(state.fog_color);values.alpha[0]=float(state.alpha_reference&255);
     values.controls={state.combiner_control,state.final_inputs[0],state.final_inputs[1],state.alpha_test?state.alpha_function:0x207};
     for(unsigned i=0;i<4;++i) {
-        values.stages[i]={state.texture_modes[i],state.texture_sources[i],state.texture_clip[i],
+        const auto mode=state.texture_modes[i];
+        if(state.texture_extent[i][0] || (mode>=6 && mode!=15 && mode!=16)) values.coverage[3]|=16;
+        if(mode==10) values.coverage[3]|=32;
+        const auto mapping=i?(state.dot_mapping>>(4*(i-1)))&7:0U;
+        values.stages[i]={mode,state.texture_sources[i],state.texture_clip[i]|(mapping<<4),
             std::uint32_t(state.alpha_kill[i])|(std::uint32_t(state.texture_opaque[i])<<1)};
 #ifndef _WIN32
         values.borders[i]=texture_border(state,i);
@@ -559,14 +588,19 @@ struct Renderer::Impl {
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11GeometryShader> point_geometry;
+    std::array<ComPtr<ID3D11GeometryShader>,5> geometry_shaders;
     ComPtr<ID3D11Buffer> point_constants;
-    Float4 last_point_info{};
+    struct GeometryInfo {
+        Float4 point{};
+        std::array<std::uint32_t,4> shape{};
+        Float4 bias{};
+        bool operator==(const GeometryInfo&) const = default;
+    } last_point_info{};
     bool point_info_valid=false;
     std::array<ComPtr<ID3D11PixelShader>,9> combiners;
-    std::array<ComPtr<ID3D11VertexShader>,7> fixed_vertices;
-    std::array<Bytes,7> fixed_signatures;
-    std::array<ComPtr<ID3D11InputLayout>,7> fixed_layouts;
+    std::array<ComPtr<ID3D11VertexShader>,14> fixed_vertices;
+    std::array<Bytes,14> fixed_signatures;
+    std::array<ComPtr<ID3D11InputLayout>,14> fixed_layouts;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> vertices, index_buffer, factor_buffer, program_constants;
     UINT vertex_cursor=0,index_cursor=0;
@@ -583,7 +617,7 @@ struct Renderer::Impl {
         ID3D11BlendState* blend=nullptr;ID3D11DepthStencilState* depth=nullptr;ID3D11RasterizerState* raster=nullptr;
         std::array<ID3D11ShaderResourceView*,13> views{};
         std::array<ID3D11SamplerState*,sampler_slots> samplers{};
-        UINT stencil=0;D3D11_RECT scissor{};
+        UINT stencil=0,blend_color=0;D3D11_RECT scissor{};
         UINT factor_offset=0,program_offset=0,program_count=0;
         bool valid=false,scissor_enabled=false,layers=false;
     } bound;
@@ -608,6 +642,7 @@ struct Renderer::Impl {
     };
     std::map<std::uint32_t,FrameTarget> targets;
     std::uint32_t current_target=0;
+    bool target_565=false;
     std::uint32_t presentation_target=0;
     std::uint32_t feedback_target=0;
     struct FeedbackImage {
@@ -654,6 +689,13 @@ struct Renderer::Impl {
     unsigned antialiasing_quality=0,anisotropy=0,samples=1,msaa_supported=0;
     ComPtr<ID3D11VertexShader> clear_vs;
     ComPtr<ID3D11PixelShader> clear_ps;
+    enum class Transfer {remap,start_logic,end_logic};
+    void transfer(FrameTarget&,Transfer,bool swizzled=false);
+    std::array<ComPtr<ID3D11PixelShader>,6> transfer_ps;
+    std::array<ComPtr<ID3D11PixelShader>,4> extended_ps;
+    ComPtr<ID3D11Texture2D> transfer_image;
+    ComPtr<ID3D11ShaderResourceView> transfer_view;
+    ComPtr<ID3D11RenderTargetView> transfer_output;
     ComPtr<ID3D11Buffer> clear_constants;
     ComPtr<ID3D11RasterizerState> clear_raster;
     std::array<ComPtr<ID3D11BlendState>,16> clear_blends;
@@ -881,7 +923,8 @@ struct Renderer::Impl {
         }
         return plan;
     }
-    static void fill_indices(std::byte* destination,unsigned primitive,UINT vertices,std::span<const std::uint32_t> input) {
+    static void fill_indices(std::byte* destination,const RenderState& state,UINT vertices,std::span<const std::uint32_t> input) {
+        const unsigned primitive=state.primitive;
         const auto count=input.empty()?vertices:static_cast<UINT>(input.size());
         if(primitive!=3 && primitive!=7 && primitive!=8 && primitive!=9 && primitive!=10) {
             std::memcpy(destination,input.data(),input.size_bytes());return;
@@ -892,7 +935,10 @@ struct Renderer::Impl {
         switch(primitive) {
         case 3:for(unsigned n=0;n<count;++n) append(n);append(0);break;
         case 7:case 10:for(unsigned n=2;n<count;++n) triangle(0,n-1,n);break;
-        case 8:for(unsigned n=0;n<count;n+=4){triangle(n,n+1,n+2);triangle(n,n+2,n+3);}break;
+        case 8:for(unsigned n=0;n<count;n+=4) {
+            if(state.flat && !state.flat_first) {triangle(n+1,n+2,n+3);triangle(n+1,n+3,n);}
+            else {triangle(n,n+1,n+2);triangle(n,n+2,n+3);}
+        }break;
         case 9:for(unsigned n=2;n<count;n+=2){triangle(n-2,n-1,n+1);triangle(n-2,n+1,n);}break;
         }
     }
@@ -1004,8 +1050,10 @@ struct Renderer::Impl {
             checked(device->CreateVertexShader(fixed.data(),fixed.size(),nullptr,&fixed_vertices[i]),"Fixed transform shader");
             checked(device->CreateInputLayout(program_inputs.data(),16,fixed.data(),fixed.size(),&fixed_layouts[i]),"Fixed transform layout");
         }
-        const auto points=shader(ShaderKind::point_geometry);
-        checked(device->CreateGeometryShader(points.data(),points.size(),nullptr,&point_geometry),"Point geometry shader");
+        for(unsigned i=0;i<geometry_shaders.size();++i) {
+            const auto code=shader(ShaderKind(unsigned(ShaderKind::point_geometry)+i));
+            checked(device->CreateGeometryShader(code.data(),code.size(),nullptr,&geometry_shaders[i]),"Geometry shader");
+        }
         const auto buffer = [&](UINT bytes, UINT bind, ComPtr<ID3D11Buffer>& output) {
             D3D11_BUFFER_DESC desc{};
             desc.ByteWidth = bytes; desc.Usage = D3D11_USAGE_DYNAMIC;
@@ -1017,13 +1065,21 @@ struct Renderer::Impl {
         buffer(constant_context?constant_capacity:sizeof(Constants),D3D11_BIND_CONSTANT_BUFFER,factor_buffer);
         buffer(constant_context?constant_capacity:sizeof(ProgramUniforms),D3D11_BIND_CONSTANT_BUFFER,program_constants);
         buffer(32,D3D11_BIND_CONSTANT_BUFFER,clear_constants);
-        buffer(16,D3D11_BIND_CONSTANT_BUFFER,point_constants);
+        buffer(sizeof(GeometryInfo),D3D11_BIND_CONSTANT_BUFFER,point_constants);
         converted.reserve(max_indices);
         for(auto& timing:timings) {
             D3D11_QUERY_DESC query{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
             checked(device->CreateQuery(&query,&timing.timer),"GPU timer");query.Query=D3D11_QUERY_TIMESTAMP;
             checked(device->CreateQuery(&query,&timing.start),"GPU start timestamp");
             checked(device->CreateQuery(&query,&timing.finish),"GPU end timestamp");
+        }
+        for(unsigned i=0;i<extended_ps.size();++i) {
+            const auto code=shader(ShaderKind(unsigned(ShaderKind::extended)+i));
+            checked(device->CreatePixelShader(code.data(),code.size(),nullptr,&extended_ps[i]),"Texture shader");
+        }
+        for(unsigned i=0;i<transfer_ps.size();++i) {
+            const auto code=shader(ShaderKind(unsigned(ShaderKind::remap)+i));
+            checked(device->CreatePixelShader(code.data(),code.size(),nullptr,&transfer_ps[i]),"Surface transfer shader");
         }
         const auto clear_vertex=shader(ShaderKind::clear_vertex),clear_pixel=shader(ShaderKind::clear_pixel);
         checked(device->CreateVertexShader(clear_vertex.data(),clear_vertex.size(),nullptr,&clear_vs),"Clear vertex shader");
@@ -1129,7 +1185,7 @@ struct Renderer::Impl {
         count(PerfMetric::target_creations);return result;
     }
     std::uint32_t feedback_phase(const RenderState& state) const {
-        if(state.depth_test || !state.blend || state.blend_source!=0x302 ||
+        if(state.logic_op || state.depth_test || !state.blend || state.blend_source!=0x302 ||
            state.blend_destination!=0x303 || state.blend_equation!=0x8006 || state.color_mask!=0x00010101) return 0;
         // The game's framebuffer filter copies texture RGB with vertex alpha;
         // it does not multiply either channel by the other input. Keep this
@@ -1167,6 +1223,7 @@ struct Renderer::Impl {
         unbind_textures();context->OMSetRenderTargets(0,nullptr,nullptr);
         const auto& output=found->second;
         width=output.width;height=output.height;current_target=id;
+        target_565=output.color_format==SurfaceColor::rgb565;
         target=output.color;depth=output.depth;staging=output.staging;rtv=output.color_view;dsv=output.depth_view;
         auto color=rtv.Get();context->OMSetRenderTargets(1,&color,dsv.Get());
         const D3D11_VIEWPORT viewport{0,0,float(width*resolution_scale),float(height*resolution_scale),0,1};
@@ -1208,6 +1265,7 @@ void Renderer::reset(unsigned scale) {
     r.camera_valid=false;
     r.unbind_textures();r.context->OMSetRenderTargets(0,nullptr,nullptr);
     r.targets.clear();r.textures.resize(1);r.free_textures.clear();r.texture_bytes=0;
+    r.transfer_view.Reset();r.transfer_output.Reset();r.transfer_image.Reset();
     r.texture_packs.clear();r.pack_bytes=0;
     r.presentation_target=r.feedback_target=0;r.feedback_image=std::move(feedback);
     r.targets.emplace(0,std::move(main));r.target_bytes=r.target_size(width,height);r.select_target(0);r.ended=false;
@@ -1277,6 +1335,51 @@ void Renderer::grow_target(std::uint32_t target,std::uint32_t width,std::uint32_
     }
     found->second=std::move(output);r.textures[target].view=found->second.texture_view;
     r.target_bytes=r.target_bytes-previous+required;r.select_target(r.current_target);
+}
+// Logic ops on UNORM outputs are not portable in D3D11. Preserve the samples
+// in an integer render target for the entire draw, including self-overlap.
+void Renderer::Impl::transfer(FrameTarget& surface,Transfer action,bool swizzled) {
+    const bool logic=action!=Transfer::remap,pack=action==Transfer::start_logic;
+    D3D11_TEXTURE2D_DESC desc{},prior{};
+    surface.color->GetDesc(&desc);
+    if(logic) desc.Format=DXGI_FORMAT_R8G8B8A8_UINT;
+    if(transfer_image) transfer_image->GetDesc(&prior);
+    if(desc.Width!=prior.Width || desc.Height!=prior.Height || desc.Format!=prior.Format ||
+       desc.SampleDesc.Count!=prior.SampleDesc.Count) {
+        checked(device->CreateTexture2D(&desc,nullptr,transfer_image.ReleaseAndGetAddressOf()),"Transfer image");
+        checked(device->CreateShaderResourceView(transfer_image.Get(),nullptr,transfer_view.ReleaseAndGetAddressOf()),"Transfer source");
+        checked(device->CreateRenderTargetView(transfer_image.Get(),nullptr,transfer_output.ReleaseAndGetAddressOf()),"Transfer destination");
+    }
+    visibility_scope(false);unbind_textures();context->OMSetRenderTargets(0,nullptr,nullptr);
+    if(logic && surface.color_format==SurfaceColor::rgba8) {
+        if(pack) context->CopyResource(transfer_image.Get(),surface.color.Get());
+        else context->CopyResource(surface.color.Get(),transfer_image.Get());
+        return;
+    }
+    if(!logic) context->CopyResource(transfer_image.Get(),surface.color.Get());
+    const std::array<std::uint32_t,8> params{surface.width,surface.height,resolution_scale,swizzled};
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    checked(context->Map(clear_constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Transfer constants");
+    std::memcpy(mapped.pData,params.data(),sizeof(params));context->Unmap(clear_constants.Get(),0);
+    auto view=pack?transfer_output.Get():surface.color_view.Get();context->OMSetRenderTargets(1,&view,nullptr);
+    const D3D11_VIEWPORT viewport{0,0,float(desc.Width),float(desc.Height),0,1};
+    const D3D11_RECT rect{0,0,LONG(desc.Width),LONG(desc.Height)};
+    context->RSSetViewports(1,&viewport);context->RSSetScissorRects(1,&rect);context->RSSetState(clear_raster.Get());
+    context->OMSetBlendState(nullptr,nullptr,UINT_MAX);context->OMSetDepthStencilState(clear_depths[0].Get(),0);
+    context->IASetInputLayout(nullptr);context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->GSSetShader(nullptr,nullptr,0);context->VSSetShader(clear_vs.Get(),nullptr,0);
+    context->PSSetShader(transfer_ps[2*unsigned(action)+(samples>1)].Get(),nullptr,0);
+    auto buffer=clear_constants.Get();context->VSSetConstantBuffers(0,1,&buffer);context->PSSetConstantBuffers(0,1,&buffer);
+    auto image=pack?(samples>1?surface.multisample_view.Get():surface.texture_view.Get()):transfer_view.Get();
+    context->PSSetShaderResources(0,1,&image);context->Draw(3,0);unbind_textures();
+}
+void Renderer::remap_target(std::uint32_t id,bool swizzled) {
+    auto& r=*impl_;
+    auto& target=r.targets.at(id);
+    if(r.recording || !std::has_single_bit(target.width) || !std::has_single_bit(target.height))
+        throw std::runtime_error("Surface layout change requires a power-of-two target outside submission");
+    r.transfer(target,Impl::Transfer::remap,swizzled);
+    target.dirty=r.samples>1;r.select_target(r.current_target);
 }
 void Renderer::copy_target(std::uint32_t destination) {
     auto& r=*impl_;
@@ -1716,6 +1819,49 @@ RenderResources Renderer::resources() const {
     return result;
 }
 
+namespace {
+struct TextureInfo {TextureLayout storage;DXGI_FORMAT format;bool expand=false;};
+TextureInfo texture_info(TextureFormat code) {
+    using enum TextureFormat;
+    const auto n=static_cast<unsigned>(code);
+    const bool linear=(n>=0x10 && n<=0x17) || (n>=0x1B && n<=0x20) || (n>=0x3F && n<=0x41);
+    switch(code) {
+    case y8:case y8_linear:case ay8:case ay8_linear:case a8:case a8_linear:
+        return {{1,0,linear},DXGI_FORMAT_R8G8B8A8_UNORM,true};
+    case a8y8:case a8y8_linear:case gb8:case gb8_linear:case rb8:
+        return {{2,0,linear},DXGI_FORMAT_R8G8B8A8_UNORM,true};
+    case bgra8:case bgra8_linear:case rgba8:case rgba8_linear:
+        return {{4,0,linear},DXGI_FORMAT_R8G8B8A8_UNORM,true};
+    case argb1555:case argb1555_linear:case xrgb1555:case xrgb1555_linear:
+        return {{2,0,linear},DXGI_FORMAT_B5G5R5A1_UNORM};
+    case argb4444:case argb4444_linear:return {{2,0,linear},DXGI_FORMAT_B4G4R4A4_UNORM};
+    case rgb565:case rgb565_linear:return {{2,0,linear},DXGI_FORMAT_B5G6R5_UNORM};
+    case argb8:case argb8_linear:return {{4,0,linear},DXGI_FORMAT_B8G8R8A8_UNORM};
+    case xrgb8:case xrgb8_linear:return {{4,0,linear},DXGI_FORMAT_B8G8R8X8_UNORM};
+    case abgr8:case abgr8_linear:return {{4,0,linear},DXGI_FORMAT_R8G8B8A8_UNORM};
+    case dxt1:return {{0,8,false},DXGI_FORMAT_BC1_UNORM};
+    case dxt3:return {{0,16,false},DXGI_FORMAT_BC2_UNORM};
+    case dxt5:return {{0,16,false},DXGI_FORMAT_BC3_UNORM};
+    }
+    throw std::runtime_error("Unsupported NV097 texture format: "+hex32(n));
+}
+std::array<std::byte,4> expand_texel(TextureFormat code,const std::byte* p) {
+    using enum TextureFormat;
+    constexpr std::byte one{255};
+    switch(code) {
+    case y8:case y8_linear:return {p[0],p[0],p[0],one};
+    case ay8:case ay8_linear:return {p[0],p[0],p[0],p[0]};
+    case a8:case a8_linear:return {one,one,one,p[0]};
+    case a8y8:case a8y8_linear:return {p[0],p[0],p[0],p[1]};
+    case gb8:case gb8_linear:return {p[0],p[1],p[0],p[1]};
+    case rb8:return {p[1],p[0],p[0],p[1]};
+    case bgra8:case bgra8_linear:return {p[1],p[2],p[3],p[0]};
+    case rgba8:case rgba8_linear:return {p[3],p[2],p[1],p[0]};
+    default:throw std::runtime_error("Invalid expanded texture format");
+    }
+}
+}
+TextureLayout texture_layout(TextureFormat format) {return texture_info(format).storage;}
 std::uint32_t Renderer::upload(const TextureData& source) {
     auto& r = *impl_;
     PerfScope timing(r.profile,PerfPhase::texture_upload);
@@ -1733,20 +1879,10 @@ std::uint32_t Renderer::upload(const TextureData& source) {
         texture.bytes.size() > (r.loading_packs?96ULL:64ULL)*1024*1024 || !texture.mip_levels ||
         texture.mip_levels > static_cast<unsigned>(std::bit_width(std::max({texture.width, texture.height,texture.depth}))))
         throw std::runtime_error("Invalid texture size or mip count");
-    DXGI_FORMAT format;
-    unsigned bpp = 0, block = 0;
-    bool swizzled = false;
-    switch (texture.format) {
-    case TextureFormat::rgb565: format = DXGI_FORMAT_B5G6R5_UNORM; bpp = 2; swizzled = true; break;
-    case TextureFormat::argb8: format = DXGI_FORMAT_B8G8R8A8_UNORM; bpp = 4; swizzled = true; break;
-    case TextureFormat::xrgb8: format = DXGI_FORMAT_B8G8R8X8_UNORM; bpp = 4; swizzled = true; break;
-    case TextureFormat::argb8_linear: format = DXGI_FORMAT_B8G8R8A8_UNORM; bpp = 4; break;
-    case TextureFormat::xrgb8_linear: format = DXGI_FORMAT_B8G8R8X8_UNORM; bpp = 4; break;
-    case TextureFormat::dxt1: format = DXGI_FORMAT_BC1_UNORM; block = 8; break;
-    case TextureFormat::dxt3: format = DXGI_FORMAT_BC2_UNORM; block = 16; break;
-    case TextureFormat::dxt5: format = DXGI_FORMAT_BC3_UNORM; block = 16; break;
-    default: throw std::runtime_error("Unsupported NV097 texture format: " + hex32(static_cast<std::uint32_t>(texture.format)));
-    }
+    const auto [storage,format,expand]=texture_info(texture.format);
+    const auto [bpp,block,pitched]=storage;
+    const bool swizzled=!pitched && !block;
+    const auto resident=expand?texture.bytes.size()/bpp*4:texture.bytes.size();
     if (swizzled && (!std::has_single_bit(texture.width) || !std::has_single_bit(texture.height) || !std::has_single_bit(texture.depth)))
         throw std::runtime_error("Swizzled texture dimensions must be powers of two");
     if (block && ((texture.width % 4) || (texture.height % 4)))
@@ -1754,8 +1890,8 @@ std::uint32_t Renderer::upload(const TextureData& source) {
     if (texture.pitch && (swizzled || block || texture.mip_levels != 1))
         throw std::runtime_error("An explicit pitch requires a single linear mip");
     if (!r.texture_capacity()) throw std::runtime_error("Texture resource limit reached");
-    if (r.loading_packs?texture.bytes.size()>texture_pack_budget-r.texture_bytes:
-        texture.bytes.size()>256*1024*1024-(r.texture_bytes-r.pack_bytes))
+    if (r.loading_packs?resident>texture_pack_budget-r.texture_bytes:
+        resident>256*1024*1024-(r.texture_bytes-r.pack_bytes))
         throw std::runtime_error(r.loading_packs?"Enabled texture packs exceed 512 MiB. Disable a pack or use smaller images.":"Original texture resources exceed 256 MiB");
     if(texture.cubemap && (texture.width!=texture.height || texture.depth!=1)) throw std::runtime_error("Cubemap faces must be square and two-dimensional");
     const auto faces=texture.cubemap?6U:1U;
@@ -1799,7 +1935,15 @@ std::uint32_t Renderer::upload(const TextureData& source) {
             }
             pixels = output.data();
         }
-        data[subresource] = {pixels, pitch, static_cast<UINT>(slice)};
+        if(expand) {
+            std::vector<std::byte> expanded(std::size_t(w)*h*d*4);
+            for(unsigned y=0;y<h*d;++y) for(unsigned x=0;x<w;++x) {
+                const auto texel=expand_texel(texture.format,static_cast<const std::byte*>(pixels)+std::size_t(y)*pitch+x*bpp);
+                std::memcpy(expanded.data()+(std::size_t(y)*w+x)*4,texel.data(),4);
+            }
+            linear[subresource]=std::move(expanded);
+            data[subresource]={linear[subresource].data(),w*4,w*h*4};
+        } else data[subresource] = {pixels, pitch, static_cast<UINT>(slice)};
         offset += size;
         // NV097 aligns each complete cubemap face, including its mip chain.
         if(texture.cubemap && mip+1==texture.mip_levels) offset=(offset+127)&~std::size_t(127);
@@ -1827,7 +1971,7 @@ std::uint32_t Renderer::upload(const TextureData& source) {
         checked(r.device->CreateTexture2D(&desc, data.data(), &resource), "Texture upload");
         checked(r.device->CreateShaderResourceView(resource.Get(), nullptr, &view), "Texture view");
     }
-    const auto id=r.retain_texture(std::move(view),texture.cubemap?3U:texture.depth>1?2U:1U,texture.bytes.size());
+    const auto id=r.retain_texture(std::move(view),texture.cubemap?3U:texture.depth>1?2U:1U,resident);
     r.textures[id].white_mask=white_mask && varying_alpha;r.textures[id].ui_art=pixels.has_value();return id;
 }
 void Renderer::texture_packs(std::span<const ModFile> files) {
@@ -1916,11 +2060,11 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
     };
     for(unsigned i=0;i<4;++i) {
         const auto mode=state.texture_modes[i];
-        if(!mode || mode==4 || mode==5) continue;
+        if(!texture_dimension(mode)) continue;
         const auto* texture=state.textures[i]<r.textures.size()?&r.textures[state.textures[i]]:nullptr;
         bind_stage_samplers(i,sampler_key(state,i,r.anisotropy,texture && texture->ui_art,texture?texture->pack_mips:0),prepare_sampler);
     }
-    const auto key = pipeline_key(state,r.samples>1);
+    const auto key = pipeline_key(state,r.samples>1,r.resolution_scale);
     if(r.prepared_pipeline && !std::memcmp(&key,&r.prepared_pipeline_key,sizeof(key))) {
         prepared.pipeline_=r.prepared_pipeline;return prepared;
     }
@@ -1932,7 +2076,7 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
     Impl::Pipeline pipeline;
     D3D11_BLEND_DESC blend{};
     auto& output = blend.RenderTarget[0];
-    output.BlendEnable = state.blend;
+    output.BlendEnable = state.blend && !state.logic_op;
     output.SrcBlend = blend_factor(state.blend_source); output.DestBlend = blend_factor(state.blend_destination);
     output.SrcBlendAlpha = alpha_blend_factor(output.SrcBlend); output.DestBlendAlpha = alpha_blend_factor(output.DestBlend);
     output.BlendOp = output.BlendOpAlpha = blend_op(state.blend_equation);
@@ -1941,7 +2085,22 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
         ((state.color_mask & 0x100) ? D3D11_COLOR_WRITE_ENABLE_GREEN : 0) |
         ((state.color_mask & 1) ? D3D11_COLOR_WRITE_ENABLE_BLUE : 0) |
         ((state.color_mask & 0x1000000) ? D3D11_COLOR_WRITE_ENABLE_ALPHA : 0);
-    checked(r.device->CreateBlendState(&blend, &pipeline.blend), "Blend state");
+    if(state.logic_op) {
+        static constexpr D3D11_LOGIC_OP operations[]{
+            D3D11_LOGIC_OP_CLEAR,D3D11_LOGIC_OP_AND,D3D11_LOGIC_OP_AND_REVERSE,D3D11_LOGIC_OP_COPY,
+            D3D11_LOGIC_OP_AND_INVERTED,D3D11_LOGIC_OP_NOOP,D3D11_LOGIC_OP_XOR,D3D11_LOGIC_OP_OR,
+            D3D11_LOGIC_OP_NOR,D3D11_LOGIC_OP_EQUIV,D3D11_LOGIC_OP_INVERT,D3D11_LOGIC_OP_OR_REVERSE,
+            D3D11_LOGIC_OP_COPY_INVERTED,D3D11_LOGIC_OP_OR_INVERTED,D3D11_LOGIC_OP_NAND,D3D11_LOGIC_OP_SET};
+        D3D11_BLEND_DESC1 logical{};
+        auto& target=logical.RenderTarget[0];
+        target.LogicOpEnable=TRUE;target.LogicOp=operations[state.logic_op&15];
+        target.RenderTargetWriteMask=output.RenderTargetWriteMask;
+        ComPtr<ID3D11Device1> device;
+        ComPtr<ID3D11BlendState1> logic;
+        checked(r.device.As(&device),"Pixel logic operations require D3D11.1");
+        checked(device->CreateBlendState1(&logical,&logic),"Pixel logic operation");
+        pipeline.blend.Attach(logic.Detach());
+    } else checked(r.device->CreateBlendState(&blend, &pipeline.blend), "Blend state");
     D3D11_DEPTH_STENCIL_DESC depth{};
     depth.DepthEnable = state.depth_test; depth.DepthWriteMask = state.depth_write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
     depth.DepthFunc = comparison(state.depth_function);
@@ -1954,7 +2113,7 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
     D3D11_RASTERIZER_DESC raster{};
     raster.FillMode = D3D11_FILL_SOLID; raster.DepthClipEnable = TRUE;
     raster.CullMode = D3D11_CULL_NONE;
-    if (state.cull && state.primitive!=1) {
+    if (state.cull && state.primitive>=5 && !polygon_shader(state)) {
         if (state.cull_face == 0x404) raster.CullMode = D3D11_CULL_FRONT;
         else if (state.cull_face == 0x405) raster.CullMode = D3D11_CULL_BACK;
         else throw std::runtime_error("Unsupported cull face");
@@ -1965,7 +2124,10 @@ Renderer::PreparedState Renderer::prepare(const RenderState& state) {
     if(state.polygon_offset) {
         if(!std::isfinite(state.polygon_offset_scale) || !std::isfinite(state.polygon_offset_bias) ||
             std::abs(state.polygon_offset_bias)>=2147483648.0f) throw std::runtime_error("Invalid polygon offset");
-        raster.SlopeScaledDepthBias=state.polygon_offset_scale; raster.DepthBias=static_cast<INT>(state.polygon_offset_bias);
+        if(!polygon_shader(state)) {
+            raster.SlopeScaledDepthBias=state.polygon_offset_scale*r.resolution_scale;
+            raster.DepthBias=static_cast<INT>(state.polygon_offset_bias);
+        }
     }
     checked(r.device->CreateRasterizerState(&raster, &pipeline.raster), "Rasterizer state");
     prepared.pipeline_=&r.pipelines.emplace(key,std::move(pipeline)).first->second;
@@ -2037,10 +2199,11 @@ std::uint32_t Renderer::prepare_fixed(const FixedTransform& transform) {
     for(unsigned i=0;i<r.programs.size();++i) if(r.programs[i].fixed && r.programs[i].fixed_key==transform) return i+1;
     if(r.programs.size()>=1024) throw std::runtime_error("Vertex program cache limit reached");
     Impl::Program prepared{};prepared.fixed=true;prepared.fixed_key=transform;
-    const auto metadata=shader_binary(ShaderKind(unsigned(ShaderKind::fixed0)+transform.skin));
+    const auto index=transform.skin+(transform.lighting?7:0);
+    const auto metadata=shader_binary(ShaderKind(unsigned(ShaderKind::fixed0)+index));
     prepared.input_mask=metadata.input_mask;
     prepared.upload_first=metadata.constant_first;prepared.upload_count=metadata.constant_count;
-    prepared.signature=r.fixed_signatures[transform.skin];prepared.vertex=r.fixed_vertices[transform.skin];prepared.layout=r.fixed_layouts[transform.skin];
+    prepared.signature=r.fixed_signatures[index];prepared.vertex=r.fixed_vertices[index];prepared.layout=r.fixed_layouts[index];
     r.programs.push_back(std::move(prepared));r.count(PerfMetric::program_creations);return static_cast<std::uint32_t>(r.programs.size());
 }
 void Renderer::snapshot_constants(std::uint32_t program,const VertexConstants& source,VertexConstants& destination) {
@@ -2249,7 +2412,7 @@ void Renderer::draw_streams(std::span<const StreamDraw> draws) {
             if(index_size>Impl::max_indices*4-index_bytes) break;
             auto& staged=r.stream_uploads[last];
             if(r.constant_context) {
-                staged.factors=fragment_constants(*draw.state,r.feedback_phase(*draw.state));
+                staged.factors=fragment_constants(*draw.state,r.feedback_phase(*draw.state),r.resolution_scale,r.target_565);
                 const auto program_id=r.stream_layouts[draw.layout-1].program;
                 const auto& program=r.programs[program_id-1];
                 const auto program_size=uniform_capacity(program.upload_count);
@@ -2314,7 +2477,7 @@ void Renderer::draw_streams(std::span<const StreamDraw> draws) {
                 auto* output=r.append_buffer(r.index_buffer.Get(),Impl::max_indices*4,r.index_cursor,index_bytes,index_base);
                 for(auto i=first;i<last;++i) {
                     const auto& draw=draws[i];auto& indices=r.stream_uploads[i].indices;
-                    if(indices.count) Impl::fill_indices(output+indices.offset,draw.state->primitive,draw.count,draw.indices);
+                    if(indices.count) Impl::fill_indices(output+indices.offset,*draw.state,draw.count,draw.indices);
                     indices.offset+=index_base;
                 }
                 r.context->Unmap(r.index_buffer.Get(),0);
@@ -2391,7 +2554,7 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
         if(bindings->owner_!=&r || !bindings->pipeline_) throw std::runtime_error("Draw bindings belong to another renderer");
         selected=static_cast<const Pipeline*>(bindings->pipeline_);
     } else {
-            const auto found=r.pipelines.find(pipeline_key(state,r.samples>1));
+        const auto found=r.pipelines.find(pipeline_key(state,r.samples>1,r.resolution_scale));
         if(found==r.pipelines.end()) throw std::runtime_error("Pipeline was not prepared before submission");
         selected=&found->second;
     }
@@ -2404,7 +2567,7 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
     auto indices = input_indices;
     if(!batch && plan.count && (state.primitive==3 || state.primitive==7 || state.primitive==8 || state.primitive==9 || state.primitive==10)) {
         r.converted.resize(plan.count);
-        fill_indices(reinterpret_cast<std::byte*>(r.converted.data()),state.primitive,static_cast<UINT>(vertex_count),input_indices);
+        fill_indices(reinterpret_cast<std::byte*>(r.converted.data()),state,static_cast<UINT>(vertex_count),input_indices);
         indices=r.converted;
     }
     const auto upload = [&](ID3D11Buffer* buffer,const void* data,std::size_t size,UINT& cursor,UINT& offset) {
@@ -2422,23 +2585,26 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
         std::memcpy(mapped.pData,data,size);r.context->Unmap(buffer,0);
     };
     std::optional<Constants> local_factors;
-    const auto* constants=constant_batch?&constant_batch->factors:&local_factors.emplace(fragment_constants(state,r.feedback_phase(state)));
+    const auto* constants=constant_batch?&constant_batch->factors:&local_factors.emplace(
+        fragment_constants(state,r.feedback_phase(state),r.resolution_scale,r.target_565));
     const bool feedback=constants->coverage[2]!=0;
+    const bool extended=state.logic_op || (constants->coverage[3]&16);
     std::array<ID3D11ShaderResourceView*, 13> views{};
     std::array<ID3D11SamplerState*,sampler_slots> samplers{};
     samplers.fill(r.default_sampler.Get()); // Static shaders declare all four slots.
     for (unsigned i = 0; i < 4; ++i) {
         const auto mode=state.texture_modes[i];
-        const bool sampled=mode && mode!=4 && mode!=5;
+        const auto dimension=texture_dimension(mode);
+        const bool sampled=dimension!=0;
         if (sampled && (!state.textures[i] || state.textures[i] >= r.textures.size() || !r.textures[state.textures[i]].view))
             throw std::runtime_error("Enabled texture is not uploaded");
         if(sampled && state.textures[i]==r.current_target)
             throw std::runtime_error("Copy the active render target before sampling its contents");
-        if(sampled && r.textures[state.textures[i]].dimension!=(mode==3?3U:mode==2?2U:1U))
+        if(sampled && r.textures[state.textures[i]].dimension!=dimension)
             throw std::runtime_error("Texture resource dimension does not match its shader mode");
         if(sampled) {
             if(r.samples>1) if(const auto target=r.targets.find(state.textures[i]);target!=r.targets.end()) r.resolve(target->second);
-            views[i+(mode==3?4:mode==2?8:0)] = r.textures[state.textures[i]].view.Get();
+            views[i+(dimension==3?4:dimension==2?8:0)] = r.textures[state.textures[i]].view.Get();
         }
         if(bindings && sampled) {
             samplers[i]=bindings->samplers_[i].Get();
@@ -2539,7 +2705,7 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
              (state.blend_source==0 && (state.blend_destination<=1 ||
                  (state.blend_destination>=0x300 && state.blend_destination<=0x303))))) ||
             (state.blend_equation==0x800B && offset);
-        layered=screen && !scene && affine && r.layer_scene && !(state.depth_test && state.depth_write) && !state.stencil_test;
+        layered=screen && !scene && !extended && affine && r.layer_scene && !(state.depth_test && state.depth_write) && !state.stencil_test;
         if(layered) {if(!r.layers->valid()) {
             const auto& target=r.targets.at(r.current_target);
             r.visibility_scope(false);
@@ -2554,7 +2720,10 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
             if(!r.ao_scene_only) r.ao_scene_depth=false;
         }
     }
-    if(r.layers && (!bound.valid || bound.layers!=layered)) {
+    if(state.logic_op) {
+        r.transfer(r.targets.at(r.current_target),Transfer::start_logic);
+        auto target=r.transfer_output.Get();r.context->OMSetRenderTargets(1,&target,r.dsv.Get());
+    } else if(r.layers && (!bound.valid || bound.layers!=layered)) {
         auto target=r.rtv.Get();r.context->OMSetRenderTargets(1,&target,r.dsv.Get());
     }
     bound.layers=layered;
@@ -2565,24 +2734,35 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
     if(!bound.valid || bound.layout!=input_layout) r.context->IASetInputLayout(input_layout);
     if(!bound.valid || bound.topology!=topology) r.context->IASetPrimitiveTopology(topology);
     auto vertex=program?program->vertex.Get():r.vs.Get();
-    auto pixel=feedback?r.feedback_shaders[r.samples>1].Get():
+    auto pixel=extended?r.extended_ps[(state.logic_op?2:0)|((constants->coverage[3]>>5)&1)].Get():feedback?r.feedback_shaders[r.samples>1].Get():
         simple<r.simple_combiners.size()?r.simple_combiners[simple].Get():r.combiners[state.combiner_control&255].Get();
     auto blend=feedback?r.feedback_blend.Get():pipeline.blend.Get();
     if(!bound.valid || bound.vertex!=vertex) r.context->VSSetShader(vertex,nullptr,0);
     if(!bound.valid || bound.pixel!=pixel) r.context->PSSetShader(pixel,nullptr,0);
-    const auto geometry=state.primitive==1?r.point_geometry.Get():nullptr;
-    if(state.primitive==1) {
+    const bool polygons=polygon_shader(state);
+    const bool geometry=state.primitive==1 || (state.primitive<5 && state.flat) || polygons;
+    if(!geometry && (!bound.valid || bound.geometry)) {
+        r.context->GSSetShader(nullptr,nullptr,0);bound.geometry=nullptr;
+    }
+    const auto bind_geometry=[&](ShaderKind kind,unsigned faces,unsigned mode) {
+        GeometryInfo info{};
         if(state.point_scale && !program) throw std::runtime_error("Point attenuation requires an original vertex transform");
-        const Float4 info{1.0f/r.width,1.0f/r.height,float(state.point_sprite),state.point_scale?-1.0f:std::max(1.0f,state.point_size)};
+        info.point={1.0f/r.width,1.0f/r.height,float(state.point_sprite),state.point_scale?-1.0f:std::max(1.0f,state.point_size)};
+        info.shape={state.primitive,state.flat?(state.flat_first?1U:2U):0U,plan.count/3,faces};
+        if(state.polygon_offset && (!state.offset_modes || (state.offset_modes&(1U<<(mode-0x1B00))))) {
+            const auto depth=r.targets.at(r.current_target).depth_format;
+            info.bias={state.polygon_offset_bias/(depth==SurfaceDepth::z16?65535.f:16777215.f),state.polygon_offset_scale};
+        }
         if(!r.point_info_valid || info!=r.last_point_info) {
             D3D11_MAPPED_SUBRESOURCE mapped{};
             checked(r.context->Map(r.point_constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Point constants map");
-            std::memcpy(mapped.pData,info.data(),sizeof(info));r.context->Unmap(r.point_constants.Get(),0);
+            std::memcpy(mapped.pData,&info,sizeof(info));r.context->Unmap(r.point_constants.Get(),0);
             r.last_point_info=info;r.point_info_valid=true;
         }
         auto buffer=r.point_constants.Get();r.context->GSSetConstantBuffers(4,1,&buffer);
-    }
-    if(!bound.valid || bound.geometry!=geometry) r.context->GSSetShader(geometry,nullptr,0);
+        auto shader=r.geometry_shaders[unsigned(kind)-unsigned(ShaderKind::point_geometry)].Get();
+        r.context->GSSetShader(shader,nullptr,0);bound.geometry=shader;
+    };
     auto program_buffer=r.program_constants.Get();
     if(program) r.program_count=uniform_capacity(program->upload_count)/16;
     if(r.constant_context) {
@@ -2600,7 +2780,13 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
     bound.program_offset=r.program_offset;bound.factor_offset=r.factor_offset;bound.program_count=r.program_count;
     if(!bound.valid || bound.views!=views) r.context->PSSetShaderResources(0,static_cast<UINT>(views.size()),views.data());
     if(!bound.valid || bound.samplers!=samplers) r.context->PSSetSamplers(0,sampler_slots,samplers.data());
-    if(!bound.valid || bound.blend!=blend) r.context->OMSetBlendState(blend,nullptr,~0U);
+    if(!bound.valid || bound.blend!=blend || bound.blend_color!=state.blend_color) {
+        auto factor=color(state.blend_color);
+        if(state.blend_source==0x8003 || state.blend_source==0x8004 ||
+           state.blend_destination==0x8003 || state.blend_destination==0x8004) factor.fill(factor[3]);
+        r.context->OMSetBlendState(blend,factor.data(),~0U);
+        bound.blend_color=state.blend_color;
+    }
     if(!bound.valid || bound.depth!=pipeline.depth.Get() || bound.stencil!=state.stencil_reference)
         r.context->OMSetDepthStencilState(pipeline.depth.Get(),state.stencil_reference);
     if(!bound.valid || bound.raster!=pipeline.raster.Get()) r.context->RSSetState(pipeline.raster.Get());
@@ -2611,7 +2797,7 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
         if(!bound.valid || !bound.scissor_enabled || std::memcmp(&bound.scissor,&rect,sizeof(rect))) r.context->RSSetScissorRects(1,&rect);
         bound.scissor=rect;
     }
-    bound.layout=input_layout;bound.topology=topology;bound.vertex=vertex;bound.pixel=pixel;bound.geometry=geometry;
+    bound.layout=input_layout;bound.topology=topology;bound.vertex=vertex;bound.pixel=pixel;
     bound.views=views;bound.samplers=samplers;bound.blend=blend;bound.depth=pipeline.depth.Get();bound.raster=pipeline.raster.Get();
     bound.stencil=state.stencil_reference;bound.scissor_enabled=state.scissor_test;bound.valid=true;
     if(plan.count) {
@@ -2623,9 +2809,27 @@ void Renderer::Impl::draw(const RenderState& state,Bytes vertex_bytes,std::size_
         }
         r.context->IASetIndexBuffer(r.index_buffer.Get(), DXGI_FORMAT_R32_UINT, index_offset);
     }
-    const auto submit=[&] {if(plan.count) r.context->DrawIndexed(plan.count,0,0);else r.context->Draw(static_cast<UINT>(vertex_count),0);};
+    const auto emit=[&] {if(plan.count) r.context->DrawIndexed(plan.count,0,0);else r.context->Draw(static_cast<UINT>(vertex_count),0);};
+    const auto submit=[&] {
+        if(!geometry) {emit();return;}
+        if(!polygons) {
+            bind_geometry(state.primitive==1?ShaderKind::point_geometry:ShaderKind::flat_line,3,0x1B02);
+            emit();return;
+        }
+        const unsigned front=state.front_ccw?1:2,back=3-front;
+        const auto face=[&](unsigned mode,unsigned mask) {
+            if(!mask) return;
+            bind_geometry(mode==0x1B00?ShaderKind::polygon_points:mode==0x1B01?ShaderKind::polygon_edges:
+                ShaderKind::polygon_fill,mask,mode);
+            emit();
+        };
+        const unsigned visible=!state.cull?3:state.cull_face==0x404?back:state.cull_face==0x405?front:0;
+        if(state.front_mode==state.back_mode) face(state.front_mode,visible);
+        else {face(state.front_mode,front&visible);face(state.back_mode,back&visible);}
+    };
     r.visibility_scope(true);
     submit();
+    if(state.logic_op) {r.transfer(r.targets.at(r.current_target),Transfer::end_logic);r.select_target(r.current_target);}
     if(state.color_mask&0x01000000U) r.targets.at(r.current_target).uniform_alpha=-1;
     if(layered) {
         // Additional MRT outputs can change point-sampled MSAA evaluation at
