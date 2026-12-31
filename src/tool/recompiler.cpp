@@ -44,9 +44,10 @@ constexpr std::pair<std::uint32_t,std::string_view> outline_operands[]={
 bool outline_operand(std::uint32_t address) {
     return std::ranges::any_of(outline_operands,[&](const auto& site) {return site.first==address;});
 }
+constexpr std::uint32_t sky_far_load=0x8E896;
 bool batchable_x87(const Instruction& instruction) {
     if(instruction.address==0xADEB6 || instruction.address==0xADED5 || instruction.address==0xADFE6 || instruction.address==0xAE18F ||
-       instruction.address==0x8C932 || instruction.address==0xB9748 || outline_operand(instruction.address)) return false;
+       instruction.address==0x8C932 || instruction.address==0xB9748 || instruction.address==sky_far_load || outline_operand(instruction.address)) return false;
     const auto& ins=instruction.decoded;
     if(ins.opcode_map!=ZYDIS_OPCODE_MAP_DEFAULT || ins.opcode<0xD8 || ins.opcode>0xDF || ins.address_width!=32 ||
        (ins.attributes&(ZYDIS_ATTRIB_HAS_LOCK|ZYDIS_ATTRIB_HAS_REP|ZYDIS_ATTRIB_HAS_REPE|ZYDIS_ATTRIB_HAS_REPNE))) return false;
@@ -360,7 +361,12 @@ public:
                      << "    float fp_scale=0;\n"
                      << "    if(fp_outline) fp_scale=b2::title_outline_x(cpu,std::bit_cast<float>(ram.load<std::uint32_t>(fp_address)));\n";
             }
+            // 8E880 sizes the sky dome from (far - 10) * 0.98. Supply the
+            // original far value to this load alone, leaving projection intact.
+            if(instruction.address==sky_far_load)
+                body << "    float sky_far=cpu.world_view && cpu.world_view->manager ? cpu.world_view->sky_far : 0;\n";
             body << "    auto* fp_memory=";
+            if(instruction.address==sky_far_load) body << "sky_far>0 ? static_cast<void*>(&sky_far) : ";
             if(outline) body << "fp_outline ? static_cast<void*>(&fp_scale) : ";
             if(instruction.address==0xADED5 || instruction.address==0xADFE6 || instruction.address==0xAE18F)
                 body << "cpu.game_timing ? static_cast<void*>(&cpu.game_timing->loading_delta) : ";
@@ -1456,6 +1462,10 @@ LoweredFunction lower(const Function& function,bool fuse_floating,bool portable,
     }
     if(function.instructions.contains(0x11036)) emitter.labels.insert(0x11144);
     // batchable_x87 already keeps these operands separate from fused runs.
+    if(const auto found=function.instructions.find(sky_far_load);found!=function.instructions.end()) {
+        if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!="D98784000000")
+            throw std::runtime_error("Sky far-plane operand signature changed");
+    }
     for(const auto& [address,bytes]:outline_operands) if(const auto found=function.instructions.find(address);found!=function.instructions.end()) {
         if(hex_bytes(Bytes(found->second.bytes).first(found->second.decoded.length))!=bytes)
             throw std::runtime_error("Outline offset operand signature changed");

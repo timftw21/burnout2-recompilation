@@ -51,6 +51,7 @@ struct ExecutionDiagnostic {
 enum Register : unsigned { eax, ecx, edx, ebx, esp, ebp, esi, edi };
 struct WorldView {
     std::uint32_t manager=0,count=0,list=0;
+    float sky_far=0;
     bool blending=false,props_blending=false;
     std::array<std::uint32_t,256> sectors{};
 };

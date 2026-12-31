@@ -2386,6 +2386,13 @@ struct Xbox::State {
         if(index==world_sections.size()) throw NativeBoundary(0x90F68,"unknown scenery visibility origin");
         world_origin=index;
         const auto camera=memory.load<std::uint32_t>(0x5232C0),frame=memory.load<std::uint32_t>(camera+4);
+        if(!late) {
+            // 90D30 passes this camera to the sky renderer. A newly selected
+            // camera may still have its own unextended range.
+            const auto found=std::ranges::find(world_cameras,camera,&WorldCamera::address);
+            const auto far_plane=std::bit_cast<float>(memory.load<std::uint32_t>(camera+0x84));
+            world_view.sky_far=found!=world_cameras.end() && far_plane==found->applied ? found->original : 0;
+        }
         std::array<float,3> position;
         std::memcpy(position.data(),memory.access(frame+0x40,12),12);
         std::array<std::array<float,4>,6> planes;
