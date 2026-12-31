@@ -116,11 +116,10 @@ struct Xbox::State {
         std::vector<std::pair<std::uint32_t,FloatingState>> saved_floating;
         std::chrono::steady_clock::time_point due=std::chrono::steady_clock::time_point::max();
     };
-    enum class Usage { pool,virtual_memory,stack,contiguous,request };
     struct Allocation {
         std::uint32_t size,protect,caller;
         std::vector<std::uint32_t> pages;
-        Usage usage=Usage::pool;
+        bool io_request=false;
     };
     static constexpr DWORD read_data=GENERIC_READ|GENERIC_ALL|FILE_READ_DATA;
     static constexpr DWORD write_data=GENERIC_WRITE|GENERIC_ALL|FILE_WRITE_DATA;
@@ -231,11 +230,6 @@ struct Xbox::State {
     std::array<std::optional<std::uint64_t>,6> disk_used{};
     std::map<std::string,std::string> links{{"\\??\\D:","\\Device\\CdRom0"}};
     std::array<std::byte,65536> kernel_image{};
-    std::array<Memory::PageAccess,64*1024*1024/page> page_access{};
-    struct PageState {std::uint16_t locks=0;bool persistent=false;};
-    std::array<PageState,64*1024*1024/page> page_state{};
-    static constexpr std::uint32_t instance_end=0x3FF0000,instance_max=0x10000;
-    std::uint32_t instance_size=0;
     std::array<std::vector<std::uint32_t>,28> interrupts;
     // Retail PCI configuration for the components visible to the title.
     // Keep writes in the virtual configuration, isolated from host hardware.
@@ -427,7 +421,7 @@ struct Xbox::State {
             return static_cast<State*>(state)->dispatch_exception(cpu,trap);
         };
         bind<252>(); bind<253>(); bind<255>(); bind<258>(); bind<187>(); bind<184>(); bind<199>(); bind<217>();
-        bind<165>(); bind<166>(); bind<171>(); bind<173>(); bind<179>(); bind<180>(); bind<181>(); bind<182>();
+        bind<165>(); bind<166>(); bind<171>(); bind<173>(); bind<179>(); bind<180>(); bind<182>();
         bind<15>(); bind<17>(); bind<23>(); bind<291>(); bind<277>(); bind<294>(); bind<306>();
         bind<301>(); bind<103>(); bind<104>(); bind<129>(); bind<160>(); bind<161>();
         bind<126>(); bind<127>(); bind<128>(); bind<143>(); bind<99>(); bind<238>(); bind<49>(); bind<47>();
@@ -443,7 +437,6 @@ struct Xbox::State {
         bind<139>();bind<142>();bind<151>();bind<228>();bind<358>();bind<360>();
         bind<302>();bind<312>();bind<95>();bind<8>();bind<195>();bind<200>();
         bind<44>();bind<46>();bind<98>();bind<100>();bind<109>();bind<153>();
-        bind<168>();bind<175>();bind<176>();bind<178>();
         bind<62>();bind<65>();bind<74>();bind<81>();bind<83>();bind<84>();bind<85>();
         bind<86>();bind<87>();bind<247>();bind<359>();
         bind<338>();bind<339>();bind<344>();bind<345>();bind<346>();bind<347>();bind<349>();
@@ -457,8 +450,6 @@ struct Xbox::State {
         }
         for(const auto& section:image.sections) if(section.preloaded()) for(const auto pointer:{section.head_reference,section.tail_reference})
             if(pointer) memory.store<std::uint16_t>(pointer,memory.load<std::uint16_t>(pointer)+1);
-        memory.protect(page_access);
-        memory.protect(heap_begin,static_cast<std::uint32_t>(ram.size())-heap_begin,false,false);
         gdt=allocate(64,page,true,PAGE_READWRITE)|0x80000000U;
         memory.store<std::uint64_t>(gdt+8,0x00CF9B000000FFFF);
         memory.store<std::uint64_t>(gdt+16,0x00CF93000000FFFF);
@@ -480,7 +471,7 @@ struct Xbox::State {
         export_data(322,8); // Retail ABI flags; the host has no devkit peripherals.
         initialize_save_keys();
         const auto verifier=export_data(355,xbox_retail_public_key.size());
-        std::memcpy(memory.writable(verifier,xbox_retail_public_key.size()),xbox_retail_public_key.data(),xbox_retail_public_key.size());
+        std::memcpy(memory.access(verifier,xbox_retail_public_key.size()),xbox_retail_public_key.data(),xbox_retail_public_key.size());
         // KeTickCount is a volatile kernel word. A tight guest loop can read
         // it repeatedly without calling any kernel service or yielding.
         constexpr std::uint32_t ticks=kernel_base+sizeof(kernel_image);
@@ -510,8 +501,7 @@ struct Xbox::State {
         memory.store<std::uint16_t>(name,static_cast<std::uint16_t>(executable.size()));
         memory.store<std::uint16_t>(name+2,static_cast<std::uint16_t>(executable.size()+1));
         memory.store<std::uint32_t>(name+4,name+8);
-        std::memcpy(memory.writable(name+8,executable.size()+1),executable.data(),executable.size()+1);
-        image_access();
+        std::memcpy(memory.access(name+8,executable.size()+1),executable.data(),executable.size()+1);
     }
     ~State() {
         for(auto& request:pending_io) if(request.active) {
@@ -521,7 +511,6 @@ struct Xbox::State {
         for(unsigned i=0;i<watched_addresses.size();++i) if(watched_addresses[i]) diagnostic_watch(i,nullptr);
         for(auto& thread : threads) if(thread->fiber) DeleteFiber(thread->fiber);
         if(converted) ConvertFiberToThread();
-        memory.protect({});
     }
     template<unsigned Ordinal> static void dispatch_kernel(void* context,Cpu& cpu,Memory&) {static_cast<State*>(context)->service<Ordinal>(cpu);}
     template<unsigned Ordinal> void bind() {services.entries[Ordinal]=dispatch_kernel<Ordinal>;}
@@ -548,7 +537,7 @@ struct Xbox::State {
         const auto keys=xbox_save_keys(image,user_root);
         const auto publish=[&](unsigned ordinal,Bytes bytes) {
             const auto size=static_cast<std::uint32_t>(bytes.size());
-            std::memcpy(memory.writable(export_data(ordinal,size),size),bytes.data(),size);
+            std::memcpy(memory.access(export_data(ordinal,size),size),bytes.data(),size);
         };
         publish(323,keys.disk);publish(325,keys.signature);publish(353,keys.lan);
         publish(354,std::as_bytes(std::span(keys.alternate)));
@@ -559,29 +548,11 @@ struct Xbox::State {
             const auto address=export_data(ordinal,9+length);
             memory.store(address,length);memory.store<std::uint16_t>(address+2,length+1);
             memory.store(address+4,address+8);
-            std::memcpy(memory.writable(address+8,length),value.data(),length);
+            std::memcpy(memory.access(address+8,length),value.data(),length);
         };
         disk_string(41,"Burnout 2 Virtual HDD");
         disk_string(42,hash(keys.disk).substr(0,20));
         diagnostic_record("{\"type\":\"storage_ready\",\"root\":"+json(path_text(user_root))+"}");
-    }
-    void image_access() {
-        // A page may contain the end of one section and the beginning of
-        // another. Keep it mapped until its last resident owner is unloaded.
-        const auto first=image.sections.front().address&~(page-1);
-        for(auto address=first;address<heap_begin;address+=page) {
-            bool loaded=false,writable=false;
-            for(const auto& section:image.sections) {
-                if(section.address>=address+page || section.address+section.size<=address ||
-                   !memory.load<std::uint32_t>(section.header_address+24)) continue;
-                loaded=true;writable|=(section.flags&1)!=0;
-            }
-            memory.protect(address,page,loaded,writable);
-        }
-    }
-    void page_protection(std::uint32_t base,std::uint32_t size,std::uint32_t flags) {
-        const bool read=(flags&0xFE) && !(flags&(PAGE_NOACCESS|PAGE_GUARD));
-        memory.protect(base,size,read,read && (flags&(PAGE_READWRITE|PAGE_WRITECOPY|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY)));
     }
     std::uint32_t allocate(std::uint32_t size,std::uint32_t alignment,bool committed,std::uint32_t protect,
                            std::uint32_t requested=0,std::uint32_t lowest=0,std::uint32_t highest=UINT32_MAX,bool clear=true,bool top_down=false) {
@@ -631,8 +602,7 @@ struct Xbox::State {
         if(static_cast<std::uint64_t>(cursor)+size>ram.size() || static_cast<std::uint64_t>(cursor)+size-1>highest) return fail();
         allocations.emplace(cursor,Allocation{size,protect,current?current->cpu.eip:0,
             std::vector<std::uint32_t>(size/page,committed?protect:0U)});
-        if(committed && clear) std::memset(ram.data()+cursor,0,size);
-        page_protection(cursor,size,committed?protect:0U);
+        if(committed && clear) std::memset(memory.access(cursor,size),0,size);
         return cursor;
     }
     auto allocation(std::uint32_t address,bool physical=true) {
@@ -647,12 +617,7 @@ struct Xbox::State {
         for(unsigned i=0;i<watched_addresses.size();++i) if((watched_addresses[i]&0x0FFFFFFF)==found->first) {
             diagnostic_watch(i,nullptr);watched_addresses[i]=0;
         }
-        for(auto i=found->first/page;i<(found->first+found->second.size)/page;++i) {
-            if(page_state[i].locks) throw NativeBoundary(current?current->cpu.eip:image.entry,"free of a locked Xbox page");
-            page_state[i].persistent=false;
-        }
         if(gpu) gpu->invalidate_memory(found->first,found->second.size);
-        memory.protect(found->first,found->second.size,false,false);
         allocations.erase(found);
     }
     std::uint32_t argument(const Cpu& cpu,unsigned index) { return memory.load<std::uint32_t>(cpu.registers[esp]+4+index*4); }
@@ -701,7 +666,6 @@ struct Xbox::State {
         thread->stack=allocate(thread->stack_size,page,true,PAGE_READWRITE);
         const auto object_page=allocate(page,page,true,PAGE_READWRITE);
         if(!thread->stack || !object_page || tls_size+32>thread->stack_size) throw std::runtime_error("Cannot allocate a native guest thread");
-        allocations.at(thread->stack).usage=Usage::stack;
         thread->object=object_page|0x80000000U; thread->tib=thread->object+0x400; thread->tls_size=tls_size;
         memory.store<std::uint8_t>(thread->object,6);
         // StackBase includes the TLS reservation. The supplied original system
@@ -951,7 +915,7 @@ struct Xbox::State {
         if(context<low+32 || context>high) return false;
         memory.fill_elements<std::uint32_t>(context,0,716/4,false);
         memory.store<std::uint32_t>(context,0x1000F);
-        std::memcpy(memory.writable(context+28,108),cpu.floating.image.data(),108);
+        std::memcpy(memory.access(context+28,108),cpu.floating.image.data(),108);
         constexpr Register order[]={edi,esi,ebx,edx,ecx,eax,ebp};
         for(unsigned i=0;i<7;++i) memory.store(context+156+i*4,cpu.registers[order[i]]);
         memory.store<std::uint32_t>(context+140,cpu.gs_selector);memory.store<std::uint32_t>(context+144,cpu.fs_selector);
@@ -1199,7 +1163,7 @@ struct Xbox::State {
         // 28ED1E converts an in-flight close/removal to USB status
         // 80000700, which falls through to error 31 at 28F5F4.
         const auto status=!cancelled && found!=input_handles.end() && connected(*found)?0U:31U;
-        if(memory.try_access(report.address,4,true)) memory.store(report.address,status);
+        if(memory.try_access(report.address,4)) memory.store(report.address,status);
         if(report.event) {
             memory.store<std::uint32_t>(report.event+4,1);
             --object_references[report.event];release_object(report.event);
@@ -1311,7 +1275,7 @@ struct Xbox::State {
                 if(attached) found->last=input->state(found->port);
                 found->next=now+std::chrono::milliseconds(found->interval);
             }
-            memory.writable(output,22);
+            memory.access(output,22);
             const auto& state=found->last;
             memory.store<std::uint32_t>(output,state.packet);memory.store<std::uint16_t>(output+4,state.buttons);
             for(unsigned i=0;i<8;++i) memory.store<std::uint8_t>(output+6+i,state.analog[i]);
@@ -1319,7 +1283,7 @@ struct Xbox::State {
             finish(cpu,8,attached?0:1167);return;
         }
         if(address==0x0028D1EC) {
-            memory.writable(output,70);
+            memory.access(output,70);
             for(auto& report:feedback) if(report.handle && report.address==output) complete_feedback(report);
             memory.store<std::uint8_t>(output+64,0);memory.store<std::uint8_t>(output+65,6);
             const auto done=[&](std::uint32_t status){memory.store(output,status);finish(cpu,8,status);};
@@ -1753,7 +1717,7 @@ struct Xbox::State {
             const auto native_offset=state-0xFE830000U+offset;
             if(write) audio->effect_data(native_offset,
                 std::span(static_cast<const std::byte*>(memory.access(pointer,size)),size),(argument(cpu,5)&1)!=0);
-            else audio->effect_data(native_offset,std::span(static_cast<std::byte*>(memory.writable(pointer,size)),size));
+            else audio->effect_data(native_offset,std::span(static_cast<std::byte*>(memory.access(pointer,size)),size));
             finish(cpu,stack_bytes,success);return;
         }
         if(address==0x0022D6E6) {
@@ -1983,8 +1947,8 @@ struct Xbox::State {
     }
     void select_imported_track(bool selected) {
         if(!selected && imported.playlist) {
-            std::memcpy(memory.writable(imported.songs,36),imported.first_song.data(),36);
-            std::memcpy(memory.writable(imported.playlist,68),imported.music_playlist.data(),68);
+            std::memcpy(memory.access(imported.songs,36),imported.first_song.data(),36);
+            std::memcpy(memory.access(imported.playlist,68),imported.music_playlist.data(),68);
             unsigned i=0;for(const auto address:{0x57C210U,0x57C1ECU,0x57C208U})
                 memory.store<std::uint32_t>(address,imported.music_selection[i++]);
             imported.playlist=0;
@@ -1995,8 +1959,8 @@ struct Xbox::State {
             imported.storage=allocate(4096,page,true,PAGE_READWRITE);
             if(!imported.storage) throw std::runtime_error("Cannot allocate imported asset labels");
             constexpr char label[]="Interstate|Burnout 1",welcome[]="Welcome to Interstate";
-            std::memcpy(memory.writable(imported.storage+0x600,sizeof(label)),label,sizeof(label));
-            std::memcpy(memory.writable(imported.storage+0x640,sizeof(welcome)),welcome,sizeof(welcome));
+            std::memcpy(memory.access(imported.storage+0x600,sizeof(label)),label,sizeof(label));
+            std::memcpy(memory.access(imported.storage+0x640,sizeof(welcome)),welcome,sizeof(welcome));
         }
         imported.selected=selected;
         name_imported_track(selected);
@@ -2080,7 +2044,7 @@ struct Xbox::State {
             imported.music_selection[i++]=memory.load<std::uint32_t>(address);
         imported.playlist=playlist;imported.songs=songs;
         // B1's usa2 course ID 0 selects music entry 0: track7.wav.
-        std::memmove(memory.writable(songs,36),memory.access(songs+6*36,36),36);
+        std::memmove(memory.access(songs,36),memory.access(songs+6*36,36),36);
         memory.store<std::uint32_t>(playlist+8,songs+36);memory.store<std::uint32_t>(playlist+0x38,1);
         memory.store<std::uint32_t>(0x57C210,1);memory.store<std::uint32_t>(0x57C1EC,index);memory.store<std::uint32_t>(0x57C208,0);
         music_call(cpu,0xC91D0,0xC9AFB,object);
@@ -2108,9 +2072,9 @@ struct Xbox::State {
                 music_menu_storage=allocate(page,page,true,PAGE_READWRITE);
                 if(!music_menu_storage) throw NativeBoundary(site,"cannot allocate music menu options");
                 constexpr char label[]="Loop Track",off[]="Off",on[]="On";
-                std::memcpy(memory.writable(music_menu_storage+0x60,sizeof(label)),label,sizeof(label));
-                std::memcpy(memory.writable(music_menu_storage+0x70,sizeof(off)),off,sizeof(off));
-                std::memcpy(memory.writable(music_menu_storage+0x78,sizeof(on)),on,sizeof(on));
+                std::memcpy(memory.access(music_menu_storage+0x60,sizeof(label)),label,sizeof(label));
+                std::memcpy(memory.access(music_menu_storage+0x70,sizeof(off)),off,sizeof(off));
+                std::memcpy(memory.access(music_menu_storage+0x78,sizeof(on)),on,sizeof(on));
                 memory.store<std::uint32_t>(music_menu_storage+0x50,music_menu_storage+0x70);
                 memory.store<std::uint32_t>(music_menu_storage+0x54,music_menu_storage+0x78);
             }
@@ -2121,18 +2085,18 @@ struct Xbox::State {
             if(paused) {
                 if((count!=5 && count!=6) || (source!=object+0xA0 && source!=storage))
                     throw NativeBoundary(site,"unexpected pause Options rows");
-                if(source!=storage) std::memcpy(memory.writable(storage,96),memory.access(source,96),96);
+                if(source!=storage) std::memcpy(memory.access(storage,96),memory.access(source,96),96);
                 // Preserve the original volume/vibration fields used by its
                 // live-volume and confirm handlers. Music rows stay at 2/3.
                 for(unsigned i=0;i<2;++i)
                     memory.store<std::uint32_t>(storage+i*24+16,memory.load<std::uint32_t>(object+0xB0+i*24));
-                std::memcpy(memory.writable(storage+120,24),memory.access(object+0x100,24),24);
+                std::memcpy(memory.access(storage+120,24),memory.access(object+0x100,24),24);
             } else {
                 if(count!=2) throw NativeBoundary(site,"unexpected Music Selection rows");
-                std::memcpy(memory.writable(storage,48),memory.access(source,48),48);
+                std::memcpy(memory.access(storage,48),memory.access(source,48),48);
             }
             const std::array<std::uint32_t,6> row{music_menu_storage+0x60,0,0,music_menu_storage+0x50,host.loop_track?1U:0U,2};
-            std::memcpy(memory.writable(storage+(paused?96:48),sizeof(row)),row.data(),sizeof(row));
+            std::memcpy(memory.access(storage+(paused?96:48),sizeof(row)),row.data(),sizeof(row));
             memory.store<std::uint32_t>(descriptor,paused?6:3);memory.store<std::uint32_t>(descriptor+4,storage);
             memory.store<std::uint32_t>(object+(paused?0x216C:0x1F68),storage);
         } else if(site==0x46510) set_music_loop(memory.load<std::uint32_t>(music_menu_storage+64)!=0);
@@ -2249,7 +2213,7 @@ struct Xbox::State {
             offset+=size;
         }
         world_sections.clear();world_sections.resize(count);
-        std::memset(memory.writable(world_scratch,0x318),0,0x318);
+        std::memset(memory.access(world_scratch,0x318),0,0x318);
         memory.store<std::uint32_t>(world_scratch+0x10,world_base);
         const auto real=[&](std::uint32_t address) {return std::bit_cast<float>(memory.load<std::uint32_t>(address));};
         for(unsigned s=0;s<count;++s) {
@@ -2627,7 +2591,7 @@ struct Xbox::State {
         if(!world_view.manager) return;
         if(world_view.blending) {draw_world_handoff(cpu,phase);return;}
         if(phase>=3) return;
-        std::memcpy(memory.writable(world_scratch+0x11C,96),memory.access(world_view.manager+0x11C,96),96);
+        std::memcpy(memory.access(world_scratch+0x11C,96),memory.access(world_view.manager+0x11C,96),96);
         for(unsigned i=0;i<world_draw_count;++i) {
             const auto record=world_draws[i];const auto origin=world_base+record.origin*world_stride;
             const auto opaque=memory.load<std::uint8_t>(origin+0x214),alpha=memory.load<std::uint8_t>(origin+0x215);
@@ -3046,7 +3010,7 @@ struct Xbox::State {
                     if(prior[1]) gpu->remap_tile(prior[1],prior[2]);
                     if(descriptor[1]) gpu->remap_tile(descriptor[1],descriptor[2]);
                 }
-                std::memcpy(memory.writable(cache,24),descriptor.data(),24);
+                std::memcpy(memory.access(cache,24),descriptor.data(),24);
             }
             finish(cpu,8);return;
         }
@@ -3155,7 +3119,7 @@ struct Xbox::State {
             memory.store<std::uint16_t>(destination+2,static_cast<std::uint16_t>(required));
             memory.store<std::uint32_t>(destination+4,output);
         } else if(memory.load<std::uint16_t>(destination+2)<required) return 0x80000005;
-        auto target=memory.writable(output,required);
+        auto target=memory.access(output,required);
         if(characters) {
 #ifdef _WIN32
             const auto written=to_unicode?MultiByteToWideChar(1252,0,static_cast<const char*>(bytes),length,static_cast<wchar_t*>(target),characters):
@@ -3319,7 +3283,7 @@ struct Xbox::State {
         if(!valid_transfer(file,offset,length)) return fail(invalid_parameter);
         if(file.entry.directory() && !file.device) return fail(0xC00000BA);
         if(write && (file.disc_file || file.native==INVALID_HANDLE_VALUE)) return fail(write_protected);
-        memory.writable(status,8);const auto buffer=write?memory.access(output,length):memory.writable(output,length);
+        memory.access(status,8);const auto buffer=memory.access(output,length);
         const auto size=file_size(file);
         if(!length) {io_complete(cpu,success);return success;}
         if(!write && offset>=size) return fail(end_of_file);
@@ -3480,7 +3444,7 @@ struct Xbox::State {
         default:throw NativeBoundary(current->cpu.eip,std::format("unsupported file information class {}",type));
         }
         if(length<required) return buffer_too_small;
-        auto data=static_cast<std::byte*>(memory.writable(output,required));std::memset(data,0,required);
+        auto data=static_cast<std::byte*>(memory.access(output,required));std::memset(data,0,required);
         const bool native_disk=!file.disc_file && file.native!=INVALID_HANDLE_VALUE;
         DWORD attributes=file.entry.directory()?0x11U:0x21U;
         std::uint64_t size=0;
@@ -3540,7 +3504,7 @@ struct Xbox::State {
                                 std::uint32_t offset,std::uint32_t event,std::uint32_t status) {
         const auto base=allocate(irp_size+stack_location_size,page,true,PAGE_READWRITE);
         if(!base) return 0;
-        allocations.at(base).usage=Usage::request;
+        allocations.at(base).io_request=true;
         const auto packet=base|0x80000000U,location=packet+irp_size;
         memory.store<std::uint16_t>(packet,6);memory.store<std::uint16_t>(packet+2,irp_size+stack_location_size);
         memory.store(packet+4,4U|(major==2?16U:major==3?32U:0U));
@@ -3559,7 +3523,7 @@ struct Xbox::State {
         if(user) memory.store(user,memory.load<std::uint64_t>(packet+16));
         if(event) memory.store(event+4,1U);
         const auto storage=allocation(packet);
-        if(storage!=allocations.end() && storage->second.usage==Usage::request && (storage->first|0x80000000U)==packet &&
+        if(storage!=allocations.end() && storage->second.io_request && (storage->first|0x80000000U)==packet &&
            memory.load<std::uint16_t>(packet)==6 && memory.load<std::uint16_t>(packet+2)==irp_size+stack_location_size)
             release_allocation(storage);
     }
@@ -3580,7 +3544,7 @@ struct Xbox::State {
                 else if(at>disc->size() || length>disc->size()-at) result=end_of_file;
                 else {
                     if(length) {
-                        auto* out=static_cast<std::byte*>(memory.writable(buffer,length));
+                        auto* out=static_cast<std::byte*>(memory.access(buffer,length));
                         disc->read(at,{out,length});
                         if(gpu) gpu->invalidate_memory(buffer,length);
                     }
@@ -3667,10 +3631,10 @@ struct Xbox::State {
                 std::array<std::byte,28> mode_page{};
                 mode_page[1]=std::byte{26};mode_page[8]=std::byte{0x3E};mode_page[9]=std::byte{18};
                 mode_page[10]=mode_page[11]=mode_page[12]=std::byte{1};mode_page[13]=std::byte{0xD0};
-                if(count) std::memcpy(memory.writable(buffer,count),mode_page.data(),count);
+                if(count) std::memcpy(memory.access(buffer,count),mode_page.data(),count);
             } else if(opcode!=0) return not_supported; // TEST UNIT READY has no data phase.
             memory.store<std::uint8_t>(request+2,0);memory.store<std::uint32_t>(request+12,count);
-            if(output_length) std::memmove(memory.writable(output,44),memory.access(request,44),44);
+            if(output_length) std::memmove(memory.access(output,44),memory.access(request,44),44);
             written=44;return success;
         }
         return not_supported;
@@ -3686,7 +3650,7 @@ struct Xbox::State {
             if constexpr(Ordinal==327) {
                 if(count==UINT32_MAX) {finish(cpu,4,invalid_parameter);return;}
                 if(!count) {
-                    image.load_section(*section,ram.subspan(section->address,section->size));
+                    image.load_section(*section,std::span(static_cast<std::byte*>(memory.access(section->address,section->size)),section->size));
                     for(const auto reference:{section->head_reference,section->tail_reference}) if(reference)
                         memory.store<std::uint16_t>(reference,memory.load<std::uint16_t>(reference)+1);
                 }
@@ -3695,22 +3659,21 @@ struct Xbox::State {
                 if(!count) {finish(cpu,4,invalid_parameter);return;}
                 memory.store<std::uint32_t>(pointer+24,count-1);
                 if(count==1) {
-                    std::memset(ram.data()+section->address,0,section->size);
+                    std::memset(memory.access(section->address,section->size),0,section->size);
                     for(const auto reference:{section->head_reference,section->tail_reference}) if(reference)
                         memory.store<std::uint16_t>(reference,memory.load<std::uint16_t>(reference)-1);
                 }
             }
-            if(count==(Ordinal==327?0U:1U)) image_access();
             finish(cpu,4,success);
         } else if constexpr(Ordinal==335 || Ordinal==336 || Ordinal==337) {
             const auto address=argument(cpu,0);Sha1 sha;
-            auto storage=memory.writable(address,sizeof(sha));std::memcpy(&sha,storage,sizeof(sha));
+            auto storage=memory.access(address,sizeof(sha));std::memcpy(&sha,storage,sizeof(sha));
             if constexpr(Ordinal==335) sha.reset();
             else if constexpr(Ordinal==336) {
                 const auto length=argument(cpu,2);
                 if(length) sha.update(Bytes(static_cast<const std::byte*>(memory.access(argument(cpu,1),length)),length));
             } else {
-                auto output=memory.writable(argument(cpu,1),20);const auto digest=sha.finish();
+                auto output=memory.access(argument(cpu,1),20);const auto digest=sha.finish();
                 std::memcpy(storage,&sha,sizeof(sha));std::memcpy(output,digest.data(),digest.size());
                 finish(cpu,8);return;
             }
@@ -3721,7 +3684,7 @@ struct Xbox::State {
                 return size?Bytes(static_cast<const std::byte*>(memory.access(argument(cpu,i),size)),size):Bytes{};
             };
             const auto write=[&](unsigned i,unsigned size) {
-                return size?std::span(static_cast<std::byte*>(memory.writable(argument(cpu,i),size)),size):std::span<std::byte>{};
+                return size?std::span(static_cast<std::byte*>(memory.access(argument(cpu,i),size)),size):std::span<std::byte>{};
             };
             if constexpr(Ordinal==338 || Ordinal==339) {
                 XboxRc4 context;
@@ -3762,7 +3725,7 @@ struct Xbox::State {
                 const auto length=std::min(argument(cpu,size),limit);
                 return length?Bytes(static_cast<const std::byte*>(memory.access(argument(cpu,pointer),length)),length):Bytes{};
             };
-            auto output=memory.writable(argument(cpu,6),20);
+            auto output=memory.access(argument(cpu,6),20);
             const auto digest=xbox_hmac(span(0,1,64),span(2,3),span(4,5));
             std::memcpy(output,digest.data(),digest.size());finish(cpu,28);
         } else if constexpr(Ordinal==260 || Ordinal==308) {
@@ -3820,7 +3783,7 @@ struct Xbox::State {
                         const LARGE_INTEGER position{.QuadPart=static_cast<LONGLONG>(offset)};
                         if(!append && !SetFilePointerEx(file.native,position,nullptr,FILE_BEGIN)) result=file_error(GetLastError());
                         else {
-                            const auto buffer=Ordinal==219?memory.writable(output,length):memory.access(output,length);
+                            const auto buffer=memory.access(output,length);
                             if constexpr(Ordinal==219) if(watched_addresses!=std::array<std::uint32_t,4>{}) {
                                 const auto size=file_size(file);
                                 check_watched_read(cpu,output,offset<size?static_cast<std::uint32_t>(std::min<std::uint64_t>(length,size-offset)):0,file.path);
@@ -3852,7 +3815,7 @@ struct Xbox::State {
                     else {
                         written=static_cast<std::uint32_t>(std::min<std::uint64_t>(length,size-offset));
                         check_watched_read(cpu,output,written,file.path);
-                        const std::span destination(static_cast<std::byte*>(memory.writable(output,written)),written);
+                        const std::span destination(static_cast<std::byte*>(memory.access(output,written)),written);
                         if(gpu) gpu->invalidate_memory(output,written);
                         if(file.device) disc->read(offset,destination);else disc->read(file.entry,offset,destination);
                         file.position=offset+written;memory.store<std::uint64_t>(found->second.address+0x14,file.position);
@@ -3919,7 +3882,7 @@ struct Xbox::State {
                             if(native.attributes&FILE_ATTRIBUTE_REPARSE_POINT || native.size>UINT32_MAX)
                                 throw NativeBoundary(cpu.eip,"native directory entry is a link or exceeds the Xbox file size limit");
                         }
-                        std::memset(memory.writable(output,required),0,required);
+                        std::memset(memory.access(output,required),0,required);
                         memory.store<std::uint32_t>(output+4,static_cast<std::uint32_t>(file.listing_position));
                         if(type==1) {
                             const DWORD attributes=native_disk?native.attributes:(entry.directory()?0x11U:0x21U);
@@ -3931,7 +3894,7 @@ struct Xbox::State {
                             memory.store<std::uint32_t>(output+56,attributes);
                             memory.store<std::uint32_t>(output+60,name_length);
                         } else memory.store<std::uint32_t>(output+8,name_length);
-                        std::memcpy(memory.writable(output+header,name_length),entry.name.data(),name_length);
+                        std::memcpy(memory.access(output+header,name_length),entry.name.data(),name_length);
                         written=required;++file.listing_position;break;
                     }
                     if(!written && result==success) result=0x80000006;
@@ -4029,7 +3992,7 @@ struct Xbox::State {
                     else {
                         memory.store<std::uint32_t>(output,native_disk?2:0x00080000);memory.store<std::uint32_t>(output+4,native_disk?42:255);
                         memory.store<std::uint32_t>(output+8,static_cast<std::uint32_t>(name.size()));
-                        std::memcpy(memory.writable(output+12,name.size()),name.data(),name.size());written=12+static_cast<unsigned>(name.size());
+                        std::memcpy(memory.access(output+12,name.size()),name.data(),name.size());written=12+static_cast<unsigned>(name.size());
                     }
                 } else throw NativeBoundary(cpu.eip,std::format("unsupported volume information class {}",type));
             } else if constexpr(Ordinal==198) {if(!file.disc_file && file.native!=INVALID_HANDLE_VALUE && !FlushFileBuffers(file.native)) result=file_error(GetLastError());}
@@ -4118,7 +4081,7 @@ struct Xbox::State {
             const auto length=static_cast<std::uint16_t>(target.size());
             if(returned) memory.store<std::uint32_t>(returned,length);
             if(memory.load<std::uint16_t>(output+2)<length) {finish(cpu,12,buffer_too_small);return;}
-            std::memcpy(memory.writable(memory.load<std::uint32_t>(output+4),length),target.data(),length);
+            std::memcpy(memory.access(memory.load<std::uint32_t>(output+4),length),target.data(),length);
             memory.store<std::uint16_t>(output,length);finish(cpu,12,success);
         } else if constexpr(Ordinal==252 || Ordinal==253) {
             // The original menu queries its Ethernet cable before starting any
@@ -4141,55 +4104,6 @@ struct Xbox::State {
             const auto result=found==handles.end()?invalid_handle:success;
             if(found!=handles.end()) {const auto address=found->second.address; handles.erase(found); release_object(address);}
             finish(cpu,4,result);
-        } else if constexpr(Ordinal==168) {
-            const auto bytes=argument(cpu,0);
-            memory.store<std::uint32_t>(argument(cpu,1),static_cast<std::uint32_t>(ram.size())-instance_end);
-            if(bytes!=UINT32_MAX) {
-                if(bytes>instance_max) {finish(cpu,8,0);return;}
-                const auto size=align_up(bytes,page);
-                if(size!=instance_size) {
-                    if(size>instance_size) for(auto address=instance_end-size;address<instance_end-instance_size;address+=page)
-                        if(allocation(address)!=allocations.end()) {finish(cpu,8,0);return;}
-                    if(instance_size) release_allocation(allocations.find(instance_end-instance_size));
-                    if(size) {
-                        const auto base=allocate(size,page,true,PAGE_READWRITE,instance_end-size,0,UINT32_MAX,false);
-                        if(!base) {finish(cpu,8,0);return;}
-                        allocations.at(base).usage=Usage::contiguous;
-                    }
-                    instance_size=size;
-                }
-            }
-            finish(cpu,8,instance_end|0x80000000U);
-        } else if constexpr(Ordinal==175 || Ordinal==176 || Ordinal==178) {
-            const auto base=argument(cpu,0)&0x0FFFFFFFU;
-            const auto size=Ordinal==176?1U:argument(cpu,1);
-            const bool flag=argument(cpu,Ordinal==176?1:2)!=0;
-            if(std::uint64_t(base)+size>ram.size() || (size && !memory.try_access(base,size)))
-                throw NativeBoundary(cpu.eip,"unmapped physical page range");
-            if(size) for(auto i=base/page;i<=(base+size-1)/page;++i) {
-                auto& state=page_state[i];
-                if constexpr(Ordinal==178) state.persistent=flag;
-                else if(flag && state.locks) --state.locks;
-                else if(!flag && state.locks!=UINT16_MAX) ++state.locks;
-                else throw NativeBoundary(cpu.eip,"unbalanced Xbox page lock");
-            }
-            finish(cpu,Ordinal==176?8:12);
-        } else if constexpr(Ordinal==181) {
-            const auto output=argument(cpu,0);
-            if(!output || memory.load<std::uint32_t>(output)!=36) {finish(cpu,4,invalid_parameter);return;}
-            const auto total=static_cast<std::uint32_t>(page_access.size());
-            std::uint32_t image_pages=0,reserved=0,committed=0,stack=0,pool=0,used=0;
-            for(auto i=image.base/page;i<heap_begin/page;++i) image_pages+=page_access[i].read!=0;
-            for(const auto& [address,block]:allocations) {
-                const auto count=static_cast<std::uint32_t>(std::ranges::count_if(block.pages,[](auto p){return p!=0;}));
-                used+=count;
-                if(block.usage==Usage::virtual_memory) {reserved+=block.size;committed+=count*page;}
-                else if(block.usage==Usage::stack) stack+=count;
-                else if(block.usage==Usage::pool || block.usage==Usage::request) pool+=count;
-            }
-            const std::uint32_t stats[]={36,total,total-used-image_pages-static_cast<std::uint32_t>(kernel_image.size()/page),
-                committed,reserved,0,pool,stack,image_pages};
-            std::memcpy(memory.writable(output,sizeof(stats)),stats,sizeof(stats));finish(cpu,4,success);
         } else if constexpr(Ordinal==184) {
             const auto output=argument(cpu,0),size_pointer=argument(cpu,2),flags=argument(cpu,3),protect=argument(cpu,4);
             const auto base=memory.load<std::uint32_t>(output),size=memory.load<std::uint32_t>(size_pointer);
@@ -4203,14 +4117,13 @@ struct Xbox::State {
                 }
                 const auto first=(base-found->first)/page,last=align_up(base-found->first+size,page)/page;
                 if(!(flags&memory_nozero)) for(auto index=first;index<last;++index)
-                    if(!found->second.pages[index]) std::memset(ram.data()+found->first+index*page,0,page);
+                    if(!found->second.pages[index]) std::memset(memory.access(found->first+index*page,page),0,page);
                 std::fill(found->second.pages.begin()+first,found->second.pages.begin()+last,protect);
-                page_protection(found->first+first*page,(last-first)*page,protect);
                 memory.store<std::uint32_t>(output,base&~(page-1));
                 memory.store<std::uint32_t>(size_pointer,(last-first)*page); finish(cpu,20,success); return;
             }
-            const auto allocated=allocate(size,page,(flags&MEM_COMMIT)!=0,protect,base,0,UINT32_MAX,!(flags&memory_nozero),(flags&MEM_TOP_DOWN)!=0);
-            if(allocated) allocations.at(allocated).usage=Usage::virtual_memory;
+            if(flags&MEM_TOP_DOWN) throw NativeBoundary(cpu.eip,"top-down guest reservation is unsupported");
+            const auto allocated=allocate(size,page,(flags&MEM_COMMIT)!=0,protect,base,0,UINT32_MAX,!(flags&memory_nozero));
             if(allocated) { memory.store<std::uint32_t>(output,allocated); memory.store<std::uint32_t>(size_pointer,align_up(size,page)); }
             finish(cpu,20,allocated?success:(base?conflicting_addresses:no_memory));
         } else if constexpr(Ordinal==199) {
@@ -4219,16 +4132,15 @@ struct Xbox::State {
             const auto found=allocation(base,false);
             if(found==allocations.end() || (flags!=MEM_RELEASE && flags!=MEM_DECOMMIT) ||
                 (flags==MEM_RELEASE && (size || base!=found->first))) { finish(cpu,12,invalid_parameter); return; }
-            if(size>found->second.size-(base-found->first)) {finish(cpu,12,invalid_parameter);return;}
-            const auto first=(base-found->first)/page;
-            const auto last=size?align_up(base-found->first+size,page)/page:found->second.size/page;
-            for(auto i=first;i<last;++i) if(page_state[found->first/page+i].locks) {finish(cpu,12,0xC000001A);return;}
             if(flags==MEM_RELEASE) { release_allocation(found);memory.store<std::uint32_t>(pointer,0);memory.store<std::uint32_t>(size_pointer,0); }
             else {
+                if(size>found->second.size-(base-found->first)) {finish(cpu,12,invalid_parameter);return;}
+                const auto first=(base-found->first)/page;
+                const auto last=size?align_up(base-found->first+size,page)/page:found->second.size/page;
+                if(last>found->second.pages.size()) { finish(cpu,12,invalid_parameter); return; }
                 if(gpu) gpu->invalidate_memory(found->first+first*page,(last-first)*page);
                 std::fill(found->second.pages.begin()+first,found->second.pages.begin()+last,0);
-                std::memset(ram.data()+found->first+first*page,0,(last-first)*page);
-                memory.protect(found->first+first*page,(last-first)*page,false,false);
+                std::memset(memory.access(found->first+first*page,(last-first)*page),0,(last-first)*page);
                 memory.store<std::uint32_t>(pointer,found->first+first*page); memory.store<std::uint32_t>(size_pointer,(last-first)*page);
             }
             finish(cpu,12,success);
@@ -4238,7 +4150,6 @@ struct Xbox::State {
             const auto lowest=Ordinal==166?argument(cpu,1):0U,highest=Ordinal==166?argument(cpu,2):UINT32_MAX;
             const auto protect=Ordinal==166?argument(cpu,4):PAGE_READWRITE;
             const auto allocated=allocate(size,alignment?alignment:page,true,protect,0,lowest,highest,true,Ordinal!=15);
-            if(allocated && Ordinal!=15) allocations.at(allocated).usage=Usage::contiguous;
             finish(cpu,Ordinal==166?20:Ordinal==15?8:4,allocated?allocated|0x80000000U:0U);
         } else if constexpr(Ordinal==171 || Ordinal==17) {
             const auto found=allocation(argument(cpu,0));
@@ -4253,11 +4164,7 @@ struct Xbox::State {
             const auto first=((argument(cpu,0)&0x0FFFFFFF)-found->first)/page;
             const auto last=align_up((argument(cpu,0)&0x0FFFFFFF)-found->first+argument(cpu,1),page)/page;
             if(last>found->second.pages.size()) throw NativeBoundary(cpu.eip,"protection change crosses a guest allocation");
-            const auto protect=argument(cpu,2);
-            if(std::find(found->second.pages.begin()+first,found->second.pages.begin()+last,0U)!=found->second.pages.begin()+last)
-                throw NativeBoundary(cpu.eip,"protection change covers uncommitted memory");
-            std::fill(found->second.pages.begin()+first,found->second.pages.begin()+last,protect);
-            page_protection(found->first+first*page,(last-first)*page,protect);finish(cpu,12);
+            std::fill(found->second.pages.begin()+first,found->second.pages.begin()+last,argument(cpu,2)); finish(cpu,12);
         } else if constexpr(Ordinal==173) finish(cpu,4,argument(cpu,0)&0x0FFFFFFFU);
         else if constexpr(Ordinal==217) {
             const auto base=argument(cpu,0),output=argument(cpu,1);
@@ -4268,7 +4175,7 @@ struct Xbox::State {
             while(last<found->second.pages.size() && found->second.pages[last]==protect) ++last;
             const std::uint32_t information[]={found->first+first*page,found->first,found->second.protect,(last-first)*page,
                 static_cast<std::uint32_t>(protect?MEM_COMMIT:MEM_RESERVE),protect,MEM_PRIVATE};
-            std::memcpy(memory.writable(output,sizeof(information)),information,sizeof(information)); finish(cpu,8,success);
+            std::memcpy(memory.access(output,sizeof(information)),information,sizeof(information)); finish(cpu,8,success);
         } else if constexpr(Ordinal==291) {
             const auto address=argument(cpu,0);
             memory.fill_elements<std::uint32_t>(address,0,7,false);
@@ -4332,7 +4239,7 @@ struct Xbox::State {
                 if(!write) memory.fill_elements<std::uint8_t>(buffer,255,length,false);
             } else {
                 auto* config=reinterpret_cast<std::byte*>(device->config.data());
-                if(!write) std::memcpy(memory.writable(buffer,length),config+reg,length);
+                if(!write) std::memcpy(memory.access(buffer,length),config+reg,length);
                 else for(unsigned i=0;i<length;++i) {
                     const auto offset=reg+i;
                     if((offset>=4 && offset<=5) || offset==0x3C || offset>=0x40)
@@ -4378,7 +4285,7 @@ struct Xbox::State {
                 const auto& fp=cpu.floating;
                 const std::uint32_t fields[]={u16(fp.image,0),u16(fp.image,4),fp.instruction,
                     std::uint32_t(fp.code_selector)|(std::uint32_t(fp.opcode)<<16),fp.data,fp.data_selector,0,0};
-                std::memcpy(memory.writable(save,sizeof(fields)),fields,sizeof(fields));
+                std::memcpy(memory.access(save,sizeof(fields)),fields,sizeof(fields));
                 stack.emplace_back(save,fp);cpu.floating=FloatingState{};
             } else {
                 if(stack.empty() || stack.back().first!=save) {finish(cpu,4,invalid_parameter);return;}
@@ -4590,7 +4497,7 @@ struct Xbox::State {
                 const FILETIME value{static_cast<DWORD>(time),static_cast<DWORD>(time>>32)}; SYSTEMTIME system{};
                 if(!FileTimeToSystemTime(&value,&system)) throw NativeBoundary(cpu.eip,"invalid guest system time");
                 const std::uint16_t fields[]={system.wYear,system.wMonth,system.wDay,system.wHour,system.wMinute,system.wSecond,system.wMilliseconds,system.wDayOfWeek};
-                std::memcpy(memory.writable(argument(cpu,1),sizeof(fields)),fields,sizeof(fields)); finish(cpu,8);
+                std::memcpy(memory.access(argument(cpu,1),sizeof(fields)),fields,sizeof(fields)); finish(cpu,8);
             } else {
                 const auto address=argument(cpu,0);
                 const SYSTEMTIME system{memory.load<std::uint16_t>(address),memory.load<std::uint16_t>(address+2),
@@ -5861,7 +5768,7 @@ std::string check_storage(const std::filesystem::path& executable,const std::fil
             memory.store(area+0x180,region+page+37);memory.store<std::uint32_t>(area+0x184,100);
             require(invoke(0xFFF00000U+199*16,{area+0x180,area+0x184,MEM_DECOMMIT})==success &&
                 memory.load<std::uint32_t>(area+0x180)==region+page && memory.load<std::uint32_t>(area+0x184)==page &&
-                !memory.try_access(region+page,1),"valid decommit retains page rounding and revokes access");
+                !memory.load<std::uint32_t>(region+page),"valid decommit retains page rounding and zeroing");
             memory.store(area+0x180,region);memory.store<std::uint32_t>(area+0x184,0);
             require(invoke(0xFFF00000U+199*16,{area+0x180,area+0x184,MEM_RELEASE})==success,"release virtual audit storage");
             const bool convert=!IsThreadAFiber();

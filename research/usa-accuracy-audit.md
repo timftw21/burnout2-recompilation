@@ -51,19 +51,19 @@ The [screen refresh part of K3](https://github.com/timftw21/burnout2-recompilati
 
 ## Direct Xbox, platform, game, CPU and input repairs
 
-**30 December 2026 · Windows Release, with separate Linux and ARM checks.** This pass covers the 24 Direct rows in these groups, including both App input files. **All 142 Xbox imports now have a destination**. The [kernel register](#kernel-register) lists the 124 routines and 18 data objects separately. This closes the 41 missing routine entries and five missing data entries left after the graphics changes. A working entry can still return an error when the host lacks the device or data requested.
+**31 December 2026 · Memory management reverted.** The [kernel register](#kernel-register) now lists **137 of 142 imports provided**, covering 119 routines and all 18 data objects. Five memory routines are unsupported again. The other changes from the 30 December pass remain in place. A provided routine can still return an error when the host lacks the requested device or data.
 
 | Finding | What changed | What remains open |
 |---|---|---|
-| **I1–I2 · Pad swaps and lost connections** | [Input tracks each attachment](../src/app/input.cpp#L90-L137). [The Xbox side](../src/xbox/xbox.cpp#L1209-L1320) reports a quick swap as both removal and arrival, even with keyboard controls keeping port one present. The old handle returns 1167 with its last 22 bytes. A failed capabilities query clears just the flag word. | The replacement needs a fresh handle and capability query, as in `0DA408–0DA448`. Real hardware hot swaps remain untested. |
-| **I3–I4 · Vibration and pressure** | [Vibration requests](../src/xbox/xbox.cpp#L1321-L1345) can return 997 while pending. [Completion](../src/xbox/xbox.cpp#L1197-L1208) publishes status before signalling the event. Invalid event handles are cleared. Axis-backed buttons retain intermediate pressure through [SDL bindings](https://wiki.libsdl.org/SDL3/SDL_GetGamepadBindings). The default eight milliseconds comes from the descriptor at `28C088`, used by `28CF67`. | Digital buttons and keys remain binary. Manual opens no longer fail solely because automatic sampling is off. This game supplies no separate manual poll entry. Memory units, physical USB timing and real motor response remain unverified. The host still renews sustained vibration. |
-| **K1 · System information** | [Memory statistics](../src/xbox/xbox.cpp#L4177-L4192), [virtual disk identity](../src/xbox/xbox.cpp#L547-L565) and the [live cable indication](../src/xbox/xbox.cpp#L4123-L4136) replace missing or stale results. The serial comes from local save identity. | The game’s three disabled account actions stay disabled. There was no login, network session or physical cable test. |
-| **K2–K3 · Threads and time** | [The scheduler](../src/xbox/xbox.cpp#L4694-L4708) chooses the highest ready priority, rotating ties. [Timers](../src/xbox/xbox.cpp#L1001-L1044) keep their original rhythm after a late callback, advance the visible deadline and pass the time to the callback. [Direct millisecond reads](../src/xbox/xbox.cpp#L485-L490) advance between service calls. Alertable [waits and delays](../src/xbox/xbox.cpp#L885-L942) can run a file completion on the requesting thread. Time changes and shutdown callbacks stay inside the virtual console. | Host scheduling can still delay a callback. The [priority](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-kesetbaseprioritythread) and [timer callback](https://github.com/reactos/reactos/blob/master/ntoskrnl/ke/dpc.c) references describe related NT systems. Exact Xbox lateness and interrupt timing remain unmeasured. The earlier refresh repair is retained. |
-| **K4 · Memory access** | [Page permissions](../src/cpu/cpu_errors.cpp#L17-L44) now govern [ordinary reads and writes](../src/cpu/cpu.h#L192-L306), operations spanning a page edge, atomic and block operations and both high address views of the same RAM. [Loading and unloading sections](../src/xbox/xbox.cpp#L568-L582) preserves pages still used by another section. | The virtual machine models the title’s memory views. It does not expose arbitrary physical devices. |
-| **S1–S3 · Storage** | [Cache selection](../src/xbox/xbox.cpp#L3056-L3089) can reuse any of the three utility partitions. [Capacity and writes](../src/xbox/xbox.cpp#L3212-L3260) account for 16 KiB allocation units and separate 750 MiB cache and 4,895 MiB save limits. Both transfer paths check sector-sized lengths and offsets when buffering is off. [Writable names](../src/xbox/xbox.cpp#L1156-L1191) enforce 42 bytes per component. [The disk queue](../src/xbox/xbox.cpp#L3272-L3410) separates the current transfer and skips requests marked against cancellation, matching `128D34–128D57`. | Completion can win a cancellation race. Free space is also limited by the host. The host filesystem still affects timestamps, ordering and permitted names. The local save format and keys are unchanged. |
-| **D1, D4 · Disc and devices** | The [disc reader](../src/game/disc.cpp#L20-L28) preserves the [XDVDFS](https://xboxdevwiki.net/XDVDFS) volume time. [Device requests](../src/xbox/xbox.cpp#L3521-L3677) can resolve the original `\Device\CdRom0` string, read sectors, report capacity and complete through the guest event. The disc does this at `27D27F–27D2E3`. Virtual interrupt, [PCI](https://xboxdevwiki.net/PCI), graphics memory and page-lock services now have handlers. | The ISO contains the game partition. Requests for absent physical DVD structures return an unsupported status. The port supplies one driver layer for these calls. It does not simulate a physical bus, dashboard or reboot into another program. |
+| **I1–I2 · Pad swaps and lost connections** | [Input tracks each attachment](../src/app/input.cpp#L90-L137). [The Xbox side](../src/xbox/xbox.cpp#L1173-L1284) reports a quick swap as both removal and arrival, even with keyboard controls keeping port one present. The old handle returns 1167 with its last 22 bytes. A failed capabilities query clears just the flag word. | The replacement needs a fresh handle and capability query, as in `0DA408–0DA448`. Real hardware hot swaps remain untested. |
+| **I3–I4 · Vibration and pressure** | [Vibration requests](../src/xbox/xbox.cpp#L1285-L1309) can return 997 while pending. [Completion](../src/xbox/xbox.cpp#L1161-L1172) publishes status before signalling the event. Invalid event handles are cleared. Axis-backed buttons retain intermediate pressure through [SDL bindings](https://wiki.libsdl.org/SDL3/SDL_GetGamepadBindings). The default eight milliseconds comes from the descriptor at `28C088`, used by `28CF67`. | Digital buttons and keys remain binary. Manual opens no longer fail solely because automatic sampling is off. This game supplies no separate manual poll entry. Memory units, physical USB timing and real motor response remain unverified. The host still renews sustained vibration. |
+| **K1 · System information** | [Virtual disk identity](../src/xbox/xbox.cpp#L536-L554) and the [live cable indication](../src/xbox/xbox.cpp#L4086-L4099) replace missing or stale results. The serial comes from local save identity. | Memory statistics are unavailable again. The game’s three disabled account actions stay disabled. There was no login, network session or physical cable test. |
+| **K2–K3 · Threads and time** | [The scheduler](../src/xbox/xbox.cpp#L4601-L4615) chooses the highest ready priority, rotating ties. [Timers](../src/xbox/xbox.cpp#L965-L1008) keep their original rhythm after a late callback, advance the visible deadline and pass the time to the callback. [Direct millisecond reads](../src/xbox/xbox.cpp#L476-L481) advance between service calls. Alertable [waits and delays](../src/xbox/xbox.cpp#L849-L906) can run a file completion on the requesting thread. Time changes and shutdown callbacks stay inside the virtual console. | Host scheduling can still delay a callback. The [priority](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-kesetbaseprioritythread) and [timer callback](https://github.com/reactos/reactos/blob/master/ntoskrnl/ke/dpc.c) references describe related NT systems. Exact Xbox lateness and interrupt timing remain unmeasured. The earlier refresh repair is retained. |
+| **K4 · Memory access** | **Reverted.** Reads and writes again check [mapped address ranges](../src/cpu/cpu.h#L185-L274). The port records page protection settings without enforcing them on each access. | The game can still access bytes in a decommitted page within mapped RAM. Top-down virtual reservations, page locking, persistent pages and GPU instance memory claims are unsupported. |
+| **S1–S3 · Storage** | [Cache selection](../src/xbox/xbox.cpp#L3020-L3053) can reuse any of the three utility partitions. [Capacity and writes](../src/xbox/xbox.cpp#L3176-L3224) account for 16 KiB allocation units and separate 750 MiB cache and 4,895 MiB save limits. Both transfer paths check sector-sized lengths and offsets when buffering is off. [Writable names](../src/xbox/xbox.cpp#L1120-L1155) enforce 42 bytes per component. [The disk queue](../src/xbox/xbox.cpp#L3236-L3374) separates the current transfer and skips requests marked against cancellation, matching `128D34–128D57`. | Completion can win a cancellation race. Free space is also limited by the host. The host filesystem still affects timestamps, ordering and permitted names. The local save format and keys are unchanged. |
+| **D1, D4 · Disc and devices** | The [disc reader](../src/game/disc.cpp#L20-L28) preserves the [XDVDFS](https://xboxdevwiki.net/XDVDFS) volume time. [Device requests](../src/xbox/xbox.cpp#L3485-L3641) can resolve the original `\Device\CdRom0` string, read sectors, report capacity and complete through the guest event. The disc does this at `27D27F–27D2E3`. Virtual interrupts and [PCI](https://xboxdevwiki.net/PCI) requests have handlers. | The ISO contains the game partition. Requests for absent physical DVD structures return an unsupported status. The port supplies one driver layer for these calls. It does not simulate a physical bus, dashboard or reboot into another program. |
 | **D4, S3 · Platform routines** | [The legacy Xbox operations](../src/platform/crypto.cpp#L96-L266) include copyable RC4 state, DES parity, chained block operations, integer arithmetic and public signature checking. `265313–265342` and `27B8EF–27B903` supply **24 bytes** for triple DES. [The retail public key](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded/blob/master/src/core/kernel/exports/EmuKrnlXe.cpp#L174-L200) is separate from local save keys. | Signature checking covers standard 2,048-bit RSA PKCS #1 v1.5 with SHA-1. The PC libraries are [Windows CNG](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptverifysignature) and [OpenSSL](https://docs.openssl.org/3.0/man3/EVP_PKEY_verify/). No online account or disc authentication is implied. |
-| **C2 · Processor faults** | For division and aligned moves the [generated instructions](../src/tool/recompiler.cpp#L818-L827) can now [pass the fault](../src/cpu/cpu.cpp#L6-L14) to [the game's handler chain](../src/xbox/xbox.cpp#L943-L1000). A handler sees the faulting address and saved registers, and can retry or continue to the next instruction. ARM supports misaligned locked operations on the serial guest CPU. | Unhandled faults still stop with a diagnostic. Arbitrary jumps out of a handler and general recovery from every possible page fault remain unsupported. The three translated interrupt-enable sites have no intervening delivery point before the next instruction. |
+| **C2 · Processor faults** | For division and aligned moves the [generated instructions](../src/tool/recompiler.cpp#L817-L824) can now [pass the fault](../src/cpu/cpu.cpp#L6-L14) to [the game's handler chain](../src/xbox/xbox.cpp#L907-L964). A handler sees the faulting address and saved registers, and can retry or continue to the next instruction. ARM supports misaligned locked operations on the serial guest CPU. | Unhandled faults still stop with a diagnostic. Arbitrary jumps out of a handler and general recovery from every possible page fault remain unsupported. The three translated interrupt-enable sites have no intervening delivery point before the next instruction. |
 | **C3 · ARM arithmetic** | [Portable floating point](../src/cpu/portable_floating.cpp#L65-L141) preserves distinguishing bits in non-numeric inputs. It uses the [Intel x87 approximation of π](https://kib.kiev.ua/x86docs/Intel/WhitePapers/x87trigonometricinstructionsvsmathfunctions.pdf) for trigonometric arguments. The temporary math workspace no longer tries to resize a constant retained during setup. | The samples below establish specific results. Long-term replay drift, exact reciprocal square root bits on Xbox hardware and physical ARM systems remain unmeasured. |
 
 **Kept by design.** The [original findings](#what-changes-in-the-game) describe the audited build. T1–T5 include the existing draw-distance, Clean HUD, timing, music menu and display enhancements. K5 describes the selected USA video and sound profile. This pass preserves those choices. D2–D5 and C1 also contain successful comparisons. The known `.text` digest exception, accepted executable identity, sampled textures, existing save sizes and verified instruction locations did not warrant data changes. C4 concerns an optional imported course.
@@ -76,7 +76,7 @@ The [screen refresh part of K3](https://github.com/timftw21/burnout2-recompilati
 |---|---|
 | 1 · Reproduce the original view | [T1–T5](#what-changes-in-the-game). Traffic fading changes even at 1×. Clean HUD is on by default. It redraws gauges, changes a crop and suppresses a negative-opacity flash. The extra Loop Track row is intentional. Keep those enhancements in mind when comparing menu or gauge layouts. |
 | 2 · Check controllers and storage on other hardware | [I1–I4 and S1–S3 have been addressed](#direct-xbox-platform-game-cpu-and-input-repairs). Physical button pressure, USB timing and disk completion races remain useful comparisons. |
-| 3 · Keep track of offline and online coverage | All [142 imports](#kernel-register) now resolve. The three [account actions](#xbox-services-memory-and-storage) remain deliberately disabled. No connection to Xbox Live was attempted. |
+| 3 · Keep track of offline and online coverage | Five [memory imports](#kernel-register) have no handler. The three [account actions](#xbox-services-memory-and-storage) remain deliberately disabled. No connection to Xbox Live was attempted. |
 | 4 · Compare sound with the same source and listener | [A1–A5](#sound-effects-and-music) have a separate [repair status](#audio-repair-status). The remaining comparisons concern what a player hears, peak voice use and timing under load. |
 | 5 · Verify conditional problems where they occur | [Graphics](#direct-graphics-repair-status) and [processor and service checks](#direct-service-verification) cover the observed paths. The settings and waits that occur under load still need checking. |
 
@@ -447,7 +447,11 @@ I checked the Burnout 2 half of [game/tracks.cpp:768–777](../src/game/tracks.c
 
 ### Direct service verification
 
-**30 December 2026 · Windows x64 Release.** The [supported target](../knowledge/supported_target.json) matched the supplied USA image. The results below supersede the original audit for these checks. A temporary offline harness called the built services and selected original routines. Its 5,571 checks include the existing 4,504 storage checks, repeated checks across profile reloads and checks of argument cleanup. No harness is part of the game.
+**31 December 2026 · Windows x64 Release, after the memory rollback.** I checked all 142 slots against the USA executable and the remaining bindings. The five entries marked **Removed** in the [kernel register](#kernel-register) have no handler. The CPU, storage, input, visibility, replay, mod, audio and spatial audio checks passed. All 18 disc replays matched.
+
+On a Ryzen 5 5600X and GeForce RTX 5060 Ti, [Airport Terminal 3](../BUILDING.txt#L1468-L1496) averaged **308.8 FPS** on the parent build and **320.0 FPS** after the rollback and compiler profile refresh. Four runs per build used 360 Hz, native 1×, 16:9, interpolation off and V-sync off. This offscreen measurement covers the opening sequence and two seconds of driving. In a separate comparison using the same older compiler profile, removing the memory changes alone raised the average from 165.1 to 289.9 FPS over two runs per build.
+
+**30 December 2026 · Windows x64 Release, before the memory rollback.** These historical results describe [`afa2e0c`](https://github.com/timftw21/burnout2-recompilation/commit/afa2e0c86e0b265d131d2d5eb22cf4d9130cca7f). The memory protection, memory statistics, GPU instance memory and page lock results no longer apply to the current build. A temporary offline harness called the built services and selected original routines. Its 5,571 checks include the existing 4,504 storage checks, repeated checks across profile reloads and checks of argument cleanup. No harness is part of the game.
 
 | Check | Result |
 |---|---|
@@ -703,162 +707,162 @@ Source links in the first column identify the original review. See the repair no
 
 ## Kernel register
 
-The kernel is the console's operating system. A slot is where the game expects to find a service address. An ordinal is the system's service number. This table follows **all 142 slots in disc order**. The [nxdk export list](https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.exe.def) supplies names, data markers and declared argument sizes. The [matching header](https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.h) gives the types. Links in this table lead to the current [Xbox service implementation](../src/xbox/xbox.cpp#L428-L452). A call has a handler and a data slot points to a guest object. These counts measure coverage of the import table. [The checks](#direct-service-verification) describe what actually ran. The last column still describes the original boot.
+The kernel is the console's operating system. A slot is where the game expects to find a service address. An ordinal is the system's service number. This table follows **all 142 slots in disc order**. The [nxdk export list](https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.exe.def) supplies names, data markers and declared argument sizes. The [matching header](https://github.com/XboxDev/nxdk/blob/master/lib/xboxkrnl/xboxkrnl.h) gives the types. Links in this table lead to the current [Xbox service implementation](../src/xbox/xbox.cpp#L422-L445). A call has a handler and a data slot points to a guest object. “Removed” marks a memory service that would stop execution if called. These counts measure coverage of the import table. [The checks](#direct-service-verification) describe what actually ran. The last column still describes the original boot.
 
 | Classification | Imported | Provided | Missing |
 |---|---:|---:|---:|
-| Routines | 124 | 124 | 0 |
+| Routines | 124 | 119 | 5 |
 | Data objects | 18 | 18 | 0 |
-| Total | 142 | 142 | 0 |
+| Total | 142 | 137 | 5 |
 
-I used only the 96 generated C++ parts selected by [CMake](../CMakeLists.txt#L384-L395) for this call-site comparison. I checked **835 distinct six-byte call or jump instructions** against their actual disc bytes, including the exact destination slot. All agreed. These cover 110 routines. The original audit found 82 instructions naming 35 missing routines. Five instructions named the three video calls supplied by the graphics pass. The other 77 named 32 routines now covered by this pass. Some are behind replacements, and calls through registers are outside this count. A further 22 slots have a separately checked example of a read. For example, `0E1C66` reads the partition count inside a mount operation that the port replaces.
+I used only the 96 generated C++ parts selected by [CMake](../CMakeLists.txt#L384-L395) for this call-site comparison. I checked **835 distinct six-byte call or jump instructions** against their actual disc bytes, including the exact destination slot. All agreed. These cover 110 routines. The original audit found 82 instructions naming 35 missing routines. Five instructions named the three video calls supplied by the graphics pass. Of the other 77, 59 named 27 routines that still have handlers. The other 18 named the five memory routines removed on 31 December. Some are behind replacements, and calls through registers are outside this count. A further 22 slots have a separately checked example of a read. For example, `0E1C66` reads the partition count inside a mount operation that the port replaces.
 
 “Args” is the standard argument byte count from the export name. “reg” means the first argument travels in a register. “Sites” counts verified direct calls and jumps, with all the identified sites for formerly missing services and one sample for the others. A “read” alone need not invoke the function. “Boot calls” counts actual invocations in the 200-million-visit diagnostic described above. It logged 114,920 calls across 38 ordinals. A dash means none recorded in that run. The lack of a direct site at ordinal 196 despite two invocations illustrates why both measurements matter.
 
 | Slot | No. | Xbox symbol | Args | Port and source line | Sites | Disc examples | Original boot calls |
 |---|---:|---|---:|---|---:|---|---:|
-| `293CA0` | 166 | `MmAllocateContiguousMemoryEx` | 20 | [call · 4235](../src/xbox/xbox.cpp#L4235) | 10 | 0DFA59 | 102 |
-| `293CA4` | 180 | `MmQueryAllocationSize` | 4 | [call · 4247](../src/xbox/xbox.cpp#L4247) | 3 | 221C51 | — |
-| `293CA8` | 182 | `MmSetAddressProtect` | 12 | [call · 4250](../src/xbox/xbox.cpp#L4250) | — | read 0E665B | — |
-| `293CAC` | 171 | `MmFreeContiguousMemory` | 4 | [call · 4243](../src/xbox/xbox.cpp#L4243) | 7 | 0DFA73 | 1 |
-| `293CB0` | 179 | `MmQueryAddressProtect` | 4 | [call · 4247](../src/xbox/xbox.cpp#L4247) | 1 | 0E6655 | — |
-| `293CB4` | 305 | `RtlTimeToTimeFields` | 8 | [call · 4587](../src/xbox/xbox.cpp#L4587) | 5 | 0DFB94 | — |
-| `293CB8` | 128 | `KeQuerySystemTime` | 4 | [call · 4309](../src/xbox/xbox.cpp#L4309) | 21 | 0DFB86 | 3 |
-| `293CBC` | 156 | `KeTickCount` | — | [data · 487](../src/xbox/xbox.cpp#L487) | — | read 27C42A | — |
-| `293CC0` | 304 | `RtlTimeFieldsToTime` | 8 | [call · 4587](../src/xbox/xbox.cpp#L4587) | 2 | 0DFC9B | — |
-| `293CC4` | 24 | `ExQueryNonVolatileSetting` | 20 | [call · 4552](../src/xbox/xbox.cpp#L4552) | 1 | 0E72B4 | 8 |
-| `293CC8` | 187 | `NtClose` | 4 | [call · 4139](../src/xbox/xbox.cpp#L4139) | 28 | 0E01AF | 60 |
-| `293CCC` | 190 | `NtCreateFile` | 36 | [call · 3770](../src/xbox/xbox.cpp#L3770) | 11 | 0E01A2 | 56 |
-| `293CD0` | 289 | `RtlInitAnsiString` | 8 | [call · 4566](../src/xbox/xbox.cpp#L4566) | 14 | 0E0167 | 106 |
-| `293CD4` | 226 | `NtSetInformationFile` | 20 | [call · 3943](../src/xbox/xbox.cpp#L3943) | 7 | 0E022D | 268 |
-| `293CD8` | 202 | `NtOpenFile` | 24 | [call · 3770](../src/xbox/xbox.cpp#L3770) | 9 | 0E0205 | 3 |
-| `293CDC` | 178 | `MmPersistContiguousMemory` | 12 | [call · 4163](../src/xbox/xbox.cpp#L4163) | 2 | 0E02D1, 221C5A | — |
-| `293CE0` | 165 | `MmAllocateContiguousMemory` | 4 | [call · 4235](../src/xbox/xbox.cpp#L4235) | 2 | 0E02AA | — |
-| `293CE4` | 164 | `LaunchDataPage` | — | [data · 492](../src/xbox/xbox.cpp#L492) | — | read 0E292A | — |
-| `293CE8` | 301 | `RtlNtStatusToDosError` | 4 | [call · 4297](../src/xbox/xbox.cpp#L4297) | 21 | 0E03B4 | 302 |
-| `293CEC` | 49 | `HalReturnToFirmware` | 4 | [call · 4621](../src/xbox/xbox.cpp#L4621) | 4 | 0E03AD | — |
-| `293CF0` | 356 | `HalBootSMCVideoMode` | — | [data · 493](../src/xbox/xbox.cpp#L493) | — | read 0E03F0 | — |
-| `293CF4` | 233 | `NtWaitForSingleObject` | 12 | [call · 4495](../src/xbox/xbox.cpp#L4495) | 2 | 0E0599 | — |
-| `293CF8` | 219 | `NtReadFile` | 32 | [call · 3786](../src/xbox/xbox.cpp#L3786) | 6 | 0E0542 | 1685 |
-| `293CFC` | 236 | `NtWriteFile` | 32 | [call · 3786](../src/xbox/xbox.cpp#L3786) | 11 | 0E062F | — |
-| `293D00` | 211 | `NtQueryInformationFile` | 20 | [call · 3943](../src/xbox/xbox.cpp#L3943) | 9 | 0E06CB | 311 |
-| `293D04` | 218 | `NtQueryVolumeInformationFile` | 20 | [call · 3943](../src/xbox/xbox.cpp#L3943) | 3 | 0E1B0F | 2 |
-| `293D08` | 198 | `NtFlushBuffersFile` | 8 | [call · 3943](../src/xbox/xbox.cpp#L3943) | — | — | — |
-| `293D0C` | 200 | `NtFsControlFile` | 40 | [call · 3786](../src/xbox/xbox.cpp#L3786) | 1 | 0E64BC | — |
-| `293D10` | 196 | `NtDeviceIoControlFile` | 40 | [call · 3786](../src/xbox/xbox.cpp#L3786) | — | read 0E5EFF | 2 |
-| `293D14` | 336 | `XcSHAUpdate` | 12 | [call · 3705](../src/xbox/xbox.cpp#L3705) | 1 | 0E72BA | — |
-| `293D18` | 335 | `XcSHAInit` | 4 | [call · 3705](../src/xbox/xbox.cpp#L3705) | 1 | 0E72C0 | — |
-| `293D1C` | 337 | `XcSHAFinal` | 8 | [call · 3705](../src/xbox/xbox.cpp#L3705) | 1 | 0E72C6 | — |
-| `293D20` | 323 | `XboxHDKey` | — | [data · 553](../src/xbox/xbox.cpp#L553) | — | read 266541 | — |
-| `293D24` | 325 | `XboxSignatureKey` | — | [data · 553](../src/xbox/xbox.cpp#L553) | — | read 0E19EF | — |
-| `293D28` | 354 | `XboxAlternateSignatureKeys` | — | [data · 554](../src/xbox/xbox.cpp#L554) | — | read 0E19E7 | — |
-| `293D2C` | 40 | `HalDiskCachePartitionCount` | — | [data · 491](../src/xbox/xbox.cpp#L491) | — | read 0E1C66 | — |
-| `293D30` | 67 | `IoCreateSymbolicLink` | 8 | [call · 4093](../src/xbox/xbox.cpp#L4093) | 4 | 0E267B | 3 |
-| `293D34` | 215 | `NtQuerySymbolicLinkObject` | 12 | [call · 4113](../src/xbox/xbox.cpp#L4113) | 2 | 0E27CE | 1 |
-| `293D38` | 203 | `NtOpenSymbolicLinkObject` | 8 | [call · 4102](../src/xbox/xbox.cpp#L4102) | 2 | 0E27A3 | 1 |
-| `293D3C` | 69 | `IoDeleteSymbolicLink` | 4 | [call · 4093](../src/xbox/xbox.cpp#L4093) | 2 | 0E2670 | — |
-| `293D40` | 207 | `NtQueryDirectoryFile` | 40 | [call · 3786](../src/xbox/xbox.cpp#L3786) | 2 | 0E2093 | — |
-| `293D44` | 260 | `RtlAnsiStringToUnicodeString` | 12 | [call · 3768](../src/xbox/xbox.cpp#L3768) | 1 | 0E23CB | — |
-| `293D48` | 308 | `RtlUnicodeStringToAnsiString` | 12 | [call · 3768](../src/xbox/xbox.cpp#L3768) | 1 | 0E2493 | — |
-| `293D4C` | 161 | `KfLowerIrql` | reg | [call · 4301](../src/xbox/xbox.cpp#L4301) | 81 | 0E729F | 1 |
-| `293D50` | 129 | `KeRaiseIrqlToDpcLevel` | 0 | [call · 4301](../src/xbox/xbox.cpp#L4301) | 66 | 0E726C | — |
-| `293D54` | 65 | `IoCreateDevice` | 24 | [call · 4056](../src/xbox/xbox.cpp#L4056) | — | — | — |
-| `293D58` | 145 | `KeSetEvent` | 12 | [call · 4455](../src/xbox/xbox.cpp#L4455) | 21 | 21D0E8 | — |
-| `293D5C` | 159 | `KeWaitForSingleObject` | 20 | [call · 4495](../src/xbox/xbox.cpp#L4495) | 7 | 2158BD | — |
-| `293D60` | 113 | `KeInitializeTimerEx` | 8 | [call · 4420](../src/xbox/xbox.cpp#L4420) | 7 | 0E6C45 | 2 |
-| `293D64` | 107 | `KeInitializeDpc` | 12 | [call · 4413](../src/xbox/xbox.cpp#L4413) | 11 | 0E6C38 | 2 |
-| `293D68` | 74 | `IoInvalidDeviceRequest` | 8 | [call · 4080](../src/xbox/xbox.cpp#L4080) | — | — | — |
-| `293D6C` | 294 | `RtlLeaveCriticalSection` | 4 | [call · 4289](../src/xbox/xbox.cpp#L4289) | 195 | 0E4D7A | 33383 |
-| `293D70` | 277 | `RtlEnterCriticalSection` | 4 | [call · 4278](../src/xbox/xbox.cpp#L4278) | 25 | 0E47CA | 33383 |
-| `293D74` | 85 | `IoSynchronousFsdRequest` | 20 | [call · 4076](../src/xbox/xbox.cpp#L4076) | 1 | 28D8CD | — |
-| `293D78` | 84 | `IoSynchronousDeviceIoControlRequest` | 32 | [call · 4076](../src/xbox/xbox.cpp#L4076) | — | read 28D859 | — |
-| `293D7C` | 149 | `KeSetTimer` | 16 | [call · 4440](../src/xbox/xbox.cpp#L4440) | 10 | 0E6C0D | 1 |
-| `293D80` | 97 | `KeCancelTimer` | 4 | [call · 4452](../src/xbox/xbox.cpp#L4452) | 6 | 20EF5F | — |
-| `293D84` | 326 | `XeImageFileName` | — | [data · 508](../src/xbox/xbox.cpp#L508) | — | read 0E2DDA | — |
-| `293D88` | 189 | `NtCreateEvent` | 16 | [call · 4458](../src/xbox/xbox.cpp#L4458) | 1 | 0E2FB9 | — |
-| `293D8C` | 16 | `ExEventObjectType` | — | [data · 496](../src/xbox/xbox.cpp#L496) | — | read 27C387 | — |
-| `293D90` | 225 | `NtSetEvent` | 8 | [call · 4482](../src/xbox/xbox.cpp#L4482) | 4 | 0E2FEF | — |
-| `293D94` | 193 | `NtCreateSemaphore` | 16 | [call · 4458](../src/xbox/xbox.cpp#L4458) | 1 | 0E3034 | 15 |
-| `293D98` | 222 | `NtReleaseSemaphore` | 12 | [call · 4482](../src/xbox/xbox.cpp#L4482) | 1 | 0E3070 | 22231 |
-| `293D9C` | 234 | `NtWaitForSingleObjectEx` | 16 | [call · 4495](../src/xbox/xbox.cpp#L4495) | 1 | 0E30A7 | 22179 |
-| `293DA0` | 99 | `KeDelayExecutionThread` | 12 | [call · 4406](../src/xbox/xbox.cpp#L4406) | 3 | 0E30F9 | 635 |
-| `293DA4` | 199 | `NtFreeVirtualMemory` | 12 | [call · 4216](../src/xbox/xbox.cpp#L4216) | 9 | 0E32BC | 16 |
-| `293DA8` | 184 | `NtAllocateVirtualMemory` | 20 | [call · 4193](../src/xbox/xbox.cpp#L4193) | 6 | 0E324D | 81 |
-| `293DAC` | 269 | `RtlCompareMemoryUlong` | 12 | [call · 4582](../src/xbox/xbox.cpp#L4582) | 7 | 0E3633 | — |
-| `293DB0` | 291 | `RtlInitializeCriticalSection` | 4 | [call · 4272](../src/xbox/xbox.cpp#L4272) | 6 | 0E46D6 | 15 |
-| `293DB4` | 217 | `NtQueryVirtualMemory` | 8 | [call · 4262](../src/xbox/xbox.cpp#L4262) | — | read 0E44F9 | — |
-| `293DB8` | 302 | `RtlRaiseException` | 4 | [call · 4635](../src/xbox/xbox.cpp#L4635) | 3 | 0E4EC2, 0E57B5, 0E6765 | — |
-| `293DBC` | 344 | `XcVerifyPKCS1Signature` | 12 | [call · 3718](../src/xbox/xbox.cpp#L3718) | 1 | 0E72CC | — |
-| `293DC0` | 355 | `XePublicKeyData` | — | [data · 482](../src/xbox/xbox.cpp#L482) | — | read 0E5E51 | — |
-| `293DC4` | 322 | `XboxHardwareInfo` | — | [data · 480](../src/xbox/xbox.cpp#L480) | — | read 0E65CB | — |
-| `293DC8` | 47 | `HalRegisterShutdownNotification` | 8 | [call · 4604](../src/xbox/xbox.cpp#L4604) | 10 | 0E606A | 1 |
-| `293DCC` | 250 | `ObfDereferenceObject` | reg | [call · 4520](../src/xbox/xbox.cpp#L4520) | 12 | 0E6703 | 2 |
-| `293DD0` | 246 | `ObReferenceObjectByHandle` | 12 | [call · 4512](../src/xbox/xbox.cpp#L4512) | 8 | 0E66D8 | 2 |
-| `293DD4` | 83 | `IoStartPacket` | 12 | [call · 4090](../src/xbox/xbox.cpp#L4090) | — | — | — |
-| `293DD8` | 87 | `IofCompleteRequest` | reg | [call · 4080](../src/xbox/xbox.cpp#L4080) | 1 | 128CE9 | — |
-| `293DDC` | 81 | `IoStartNextPacket` | 4 | [call · 4090](../src/xbox/xbox.cpp#L4090) | — | — | — |
-| `293DE0` | 17 | `ExFreePool` | 4 | [call · 4243](../src/xbox/xbox.cpp#L4243) | 7 | 22FCB8 | — |
-| `293DE4` | 15 | `ExAllocatePoolWithTag` | 8 | [call · 4235](../src/xbox/xbox.cpp#L4235) | 8 | 22FC68 | — |
-| `293DE8` | 359 | `IoMarkIrpMustComplete` | 4 | [call · 4086](../src/xbox/xbox.cpp#L4086) | — | — | — |
-| `293DEC` | 358 | `HalIsResetOrShutdownPending` | 0 | [call · 4620](../src/xbox/xbox.cpp#L4620) | — | — | — |
-| `293DF0` | 44 | `HalGetInterruptVector` | 8 | [call · 4321](../src/xbox/xbox.cpp#L4321) | 5 | 21DFB5, 231745, 237816, 2810CE, 28CB19 | — |
-| `293DF4` | 160 | `KfRaiseIrql` | reg | [call · 4301](../src/xbox/xbox.cpp#L4301) | 2 | 20DDE8 | 1 |
-| `293DF8` | 98 | `KeConnectInterrupt` | 4 | [call · 4352](../src/xbox/xbox.cpp#L4352) | 5 | 21DFD3, 231767, 237837, 28140B, 28CC65 | — |
-| `293DFC` | 109 | `KeInitializeInterrupt` | 28 | [call · 4343](../src/xbox/xbox.cpp#L4343) | 5 | 21DFCC, 231760, 237830, 281112, 28CC5E | — |
-| `293E00` | 151 | `KeStallExecutionProcessor` | 4 | [call · 4388](../src/xbox/xbox.cpp#L4388) | 7 | 236B5B, 236F01, 236F26, 237066, 2370B6, 280DB9, 28CBB4 | — |
-| `293E04` | 324 | `XboxKrnlVersion` | — | [data · 478](../src/xbox/xbox.cpp#L478) | — | read 0E65D2 | — |
-| `293E08` | 143 | `KeSetBasePriorityThread` | 8 | [call · 4392](../src/xbox/xbox.cpp#L4392) | 1 | 0E66FA | 2 |
-| `293E0C` | 259 | `PsThreadObjectType` | — | [data · 496](../src/xbox/xbox.cpp#L496) | — | read 0E66CF | — |
-| `293E10` | 238 | `NtYieldExecution` | 0 | [call · 4412](../src/xbox/xbox.cpp#L4412) | 1 | 0E6770 | — |
-| `293E14` | 258 | `PsTerminateSystemThread` | 4 | [call · 4138](../src/xbox/xbox.cpp#L4138) | 2 | 0E678E | — |
-| `293E18` | 255 | `PsCreateSystemThreadEx` | 40 | [call · 4129](../src/xbox/xbox.cpp#L4129) | 1 | 0E68FD | 3 |
-| `293E1C` | 340 | `XcHMAC` | 28 | [call · 3760](../src/xbox/xbox.cpp#L3760) | 1 | 0E72D2 | — |
-| `293E20` | 279 | `RtlEqualString` | 12 | [call · 4572](../src/xbox/xbox.cpp#L4572) | 1 | 0E6B62 | 48 |
-| `293E24` | 327 | `XeLoadSection` | 4 | [call · 3681](../src/xbox/xbox.cpp#L3681) | 1 | 0E6B91 | — |
-| `293E28` | 328 | `XeUnloadSection` | 4 | [call · 3681](../src/xbox/xbox.cpp#L3681) | 1 | 0E6BB0 | — |
-| `293E2C` | 360 | `HalInitiateShutdown` | 0 | [call · 4621](../src/xbox/xbox.cpp#L4621) | 1 | 0E6C1D | — |
-| `293E30` | 357 | `IdexChannelObject` | — | [data · 498](../src/xbox/xbox.cpp#L498) | — | read 128D76 | — |
-| `293E34` | 173 | `MmGetPhysicalAddress` | 4 | [call · 4261](../src/xbox/xbox.cpp#L4261) | 13 | 232899 | — |
-| `293E38` | 175 | `MmLockUnlockBufferPages` | 12 | [call · 4163](../src/xbox/xbox.cpp#L4163) | 12 | 231CB5, 23248B, 232887, 2328EA, 2360E6, 280B1D, 280BD5, 280E8A, 28CD17, 292A06, 293367, 293829 | — |
-| `293E3C` | 119 | `KeInsertQueueDpc` | 12 | [call · 4435](../src/xbox/xbox.cpp#L4435) | 2 | 2334E2 | — |
-| `293E40` | 176 | `MmLockUnlockPhysicalPage` | 8 | [call · 4163](../src/xbox/xbox.cpp#L4163) | 2 | 293245, 29325E | — |
-| `293E44` | 139 | `KeRestoreFloatingPointState` | 4 | [call · 4374](../src/xbox/xbox.cpp#L4374) | 4 | 211958, 212484, 2124B3, 22BF16 | — |
-| `293E48` | 142 | `KeSaveFloatingPointState` | 4 | [call · 4374](../src/xbox/xbox.cpp#L4374) | 5 | 211848, 21226B, 212469, 21249D, 22BEF8 | — |
-| `293E4C` | 1 | `AvGetSavedDataAddress` | 0 | [call · 4525](../src/xbox/xbox.cpp#L4525) | 3 | 219D85, 21E360, 221C44 | — |
-| `293E50` | 2 | `AvSendTVEncoderOption` | 16 | [call · 4527](../src/xbox/xbox.cpp#L4527) | 5 | 2158F8 | 3 |
-| `293E54` | 3 | `AvSetDisplayMode` | 24 | [call · 4539](../src/xbox/xbox.cpp#L4539) | 1 | 221BCF | — |
-| `293E58` | 4 | `AvSetSavedDataAddress` | 4 | [call · 4550](../src/xbox/xbox.cpp#L4550) | 1 | 221C68 | — |
-| `293E5C` | 46 | `HalReadWritePCISpace` | 24 | [call · 4326](../src/xbox/xbox.cpp#L4326) | — | read 21E049 | — |
-| `293E60` | 100 | `KeDisconnectInterrupt` | 4 | [call · 4352](../src/xbox/xbox.cpp#L4352) | 4 | 21E4F0, 2313CC, 237749, 280E0B | — |
-| `293E64` | 8 | `DbgPrint` | DbgPrint | [call · 4653](../src/xbox/xbox.cpp#L4653) | 1 | 0E72D8 | — |
-| `293E68` | 168 | `MmClaimGpuInstanceMemory` | 8 | [call · 4144](../src/xbox/xbox.cpp#L4144) | 1 | 21FE90 | — |
-| `293E6C` | 23 | `ExQueryPoolBlockSize` | 4 | [call · 4247](../src/xbox/xbox.cpp#L4247) | 2 | 22FC75 | — |
-| `293E70` | 137 | `KeRemoveQueueDpc` | 4 | [call · 4436](../src/xbox/xbox.cpp#L4436) | 5 | 23107A | — |
-| `293E74` | 153 | `KeSynchronizeExecution` | 12 | [call · 4366](../src/xbox/xbox.cpp#L4366) | 1 | 237683 | — |
-| `293E78` | 252 | `PhyGetLinkState` | 4 | [call · 4123](../src/xbox/xbox.cpp#L4123) | 3 | 0E7295 | — |
-| `293E7C` | 253 | `PhyInitialize` | 8 | [call · 4123](../src/xbox/xbox.cpp#L4123) | 2 | 0E728E | — |
-| `293E80` | 349 | `XcBlockCryptCBC` | 28 | [call · 3719](../src/xbox/xbox.cpp#L3719) | 1 | 0E72DE | — |
-| `293E84` | 347 | `XcKeyTable` | 12 | [call · 3719](../src/xbox/xbox.cpp#L3719) | 1 | 0E72E4 | — |
-| `293E88` | 346 | `XcDESKeyParity` | 8 | [call · 3719](../src/xbox/xbox.cpp#L3719) | 1 | 0E72EA | — |
-| `293E8C` | 339 | `XcRC4Crypt` | 12 | [call · 3718](../src/xbox/xbox.cpp#L3718) | 1 | 0E72F0 | — |
-| `293E90` | 338 | `XcRC4Key` | 12 | [call · 3718](../src/xbox/xbox.cpp#L3718) | 1 | 0E72F6 | — |
-| `293E94` | 345 | `XcModExp` | 20 | [call · 3718](../src/xbox/xbox.cpp#L3718) | 1 | 0E72FC | — |
-| `293E98` | 195 | `NtDeleteFile` | 4 | [call · 3775](../src/xbox/xbox.cpp#L3775) | 1 | 272480 | — |
-| `293E9C` | 353 | `XboxLANKey` | — | [data · 553](../src/xbox/xbox.cpp#L553) | — | read 27B8BB | — |
-| `293EA0` | 86 | `IofCallDriver` | reg | [call · 4078](../src/xbox/xbox.cpp#L4078) | 1 | 27D2E3 | — |
-| `293EA4` | 62 | `IoBuildSynchronousFsdRequest` | 28 | [call · 4073](../src/xbox/xbox.cpp#L4073) | 1 | 27D2C7 | — |
-| `293EA8` | 247 | `ObReferenceObjectByName` | 20 | [call · 4067](../src/xbox/xbox.cpp#L4067) | 1 | 27D284 | — |
-| `293EAC` | 150 | `KeSetTimerEx` | 20 | [call · 4440](../src/xbox/xbox.cpp#L4440) | 1 | 280396 | — |
-| `293EB0` | 158 | `KeWaitForMultipleObjects` | 32 | [call · 4495](../src/xbox/xbox.cpp#L4495) | — | — | — |
-| `293EB4` | 126 | `KeQueryPerformanceCounter` | 0 | [call · 4305](../src/xbox/xbox.cpp#L4305) | 1 | 288214 | — |
-| `293EB8` | 127 | `KeQueryPerformanceFrequency` | 0 | [call · 4305](../src/xbox/xbox.cpp#L4305) | 1 | 288228 | — |
-| `293EBC` | 42 | `HalDiskSerialNumber` | — | [data · 565](../src/xbox/xbox.cpp#L565) | — | read 2883E5 | — |
-| `293EC0` | 41 | `HalDiskModelNumber` | — | [data · 564](../src/xbox/xbox.cpp#L564) | — | read 2883D1 | — |
-| `293EC4` | 181 | `MmQueryStatistics` | 4 | [call · 4177](../src/xbox/xbox.cpp#L4177) | 1 | 288325 | — |
-| `293EC8` | 228 | `NtSetSystemTime` | 8 | [call · 4312](../src/xbox/xbox.cpp#L4312) | 1 | 275002 | — |
-| `293ECC` | 312 | `RtlUnwind` | 16 | [call · 4640](../src/xbox/xbox.cpp#L4640) | — | — | — |
-| `293ED0` | 95 | `KeBugCheck` | 4 | [call · 4651](../src/xbox/xbox.cpp#L4651) | 3 | 120279, 1242A9, 124337 | — |
-| `293ED4` | 71 | `IoFileObjectType` | — | [data · 497](../src/xbox/xbox.cpp#L497) | — | — | — |
+| `293CA0` | 166 | `MmAllocateContiguousMemoryEx` | 20 | [call · 4147](../src/xbox/xbox.cpp#L4147) | 10 | 0DFA59 | 102 |
+| `293CA4` | 180 | `MmQueryAllocationSize` | 4 | [call · 4158](../src/xbox/xbox.cpp#L4158) | 3 | 221C51 | — |
+| `293CA8` | 182 | `MmSetAddressProtect` | 12 | [call · 4161](../src/xbox/xbox.cpp#L4161) | — | read 0E665B | — |
+| `293CAC` | 171 | `MmFreeContiguousMemory` | 4 | [call · 4154](../src/xbox/xbox.cpp#L4154) | 7 | 0DFA73 | 1 |
+| `293CB0` | 179 | `MmQueryAddressProtect` | 4 | [call · 4158](../src/xbox/xbox.cpp#L4158) | 1 | 0E6655 | — |
+| `293CB4` | 305 | `RtlTimeToTimeFields` | 8 | [call · 4494](../src/xbox/xbox.cpp#L4494) | 5 | 0DFB94 | — |
+| `293CB8` | 128 | `KeQuerySystemTime` | 4 | [call · 4216](../src/xbox/xbox.cpp#L4216) | 21 | 0DFB86 | 3 |
+| `293CBC` | 156 | `KeTickCount` | — | [data · 478](../src/xbox/xbox.cpp#L478) | — | read 27C42A | — |
+| `293CC0` | 304 | `RtlTimeFieldsToTime` | 8 | [call · 4494](../src/xbox/xbox.cpp#L4494) | 2 | 0DFC9B | — |
+| `293CC4` | 24 | `ExQueryNonVolatileSetting` | 20 | [call · 4459](../src/xbox/xbox.cpp#L4459) | 1 | 0E72B4 | 8 |
+| `293CC8` | 187 | `NtClose` | 4 | [call · 4102](../src/xbox/xbox.cpp#L4102) | 28 | 0E01AF | 60 |
+| `293CCC` | 190 | `NtCreateFile` | 36 | [call · 3733](../src/xbox/xbox.cpp#L3733) | 11 | 0E01A2 | 56 |
+| `293CD0` | 289 | `RtlInitAnsiString` | 8 | [call · 4473](../src/xbox/xbox.cpp#L4473) | 14 | 0E0167 | 106 |
+| `293CD4` | 226 | `NtSetInformationFile` | 20 | [call · 3906](../src/xbox/xbox.cpp#L3906) | 7 | 0E022D | 268 |
+| `293CD8` | 202 | `NtOpenFile` | 24 | [call · 3733](../src/xbox/xbox.cpp#L3733) | 9 | 0E0205 | 3 |
+| `293CDC` | 178 | `MmPersistContiguousMemory` | 12 | **Removed** | 2 | 0E02D1, 221C5A | — |
+| `293CE0` | 165 | `MmAllocateContiguousMemory` | 4 | [call · 4147](../src/xbox/xbox.cpp#L4147) | 2 | 0E02AA | — |
+| `293CE4` | 164 | `LaunchDataPage` | — | [data · 483](../src/xbox/xbox.cpp#L483) | — | read 0E292A | — |
+| `293CE8` | 301 | `RtlNtStatusToDosError` | 4 | [call · 4204](../src/xbox/xbox.cpp#L4204) | 21 | 0E03B4 | 302 |
+| `293CEC` | 49 | `HalReturnToFirmware` | 4 | [call · 4528](../src/xbox/xbox.cpp#L4528) | 4 | 0E03AD | — |
+| `293CF0` | 356 | `HalBootSMCVideoMode` | — | [data · 484](../src/xbox/xbox.cpp#L484) | — | read 0E03F0 | — |
+| `293CF4` | 233 | `NtWaitForSingleObject` | 12 | [call · 4402](../src/xbox/xbox.cpp#L4402) | 2 | 0E0599 | — |
+| `293CF8` | 219 | `NtReadFile` | 32 | [call · 3749](../src/xbox/xbox.cpp#L3749) | 6 | 0E0542 | 1685 |
+| `293CFC` | 236 | `NtWriteFile` | 32 | [call · 3749](../src/xbox/xbox.cpp#L3749) | 11 | 0E062F | — |
+| `293D00` | 211 | `NtQueryInformationFile` | 20 | [call · 3906](../src/xbox/xbox.cpp#L3906) | 9 | 0E06CB | 311 |
+| `293D04` | 218 | `NtQueryVolumeInformationFile` | 20 | [call · 3906](../src/xbox/xbox.cpp#L3906) | 3 | 0E1B0F | 2 |
+| `293D08` | 198 | `NtFlushBuffersFile` | 8 | [call · 3906](../src/xbox/xbox.cpp#L3906) | — | — | — |
+| `293D0C` | 200 | `NtFsControlFile` | 40 | [call · 3749](../src/xbox/xbox.cpp#L3749) | 1 | 0E64BC | — |
+| `293D10` | 196 | `NtDeviceIoControlFile` | 40 | [call · 3749](../src/xbox/xbox.cpp#L3749) | — | read 0E5EFF | 2 |
+| `293D14` | 336 | `XcSHAUpdate` | 12 | [call · 3668](../src/xbox/xbox.cpp#L3668) | 1 | 0E72BA | — |
+| `293D18` | 335 | `XcSHAInit` | 4 | [call · 3668](../src/xbox/xbox.cpp#L3668) | 1 | 0E72C0 | — |
+| `293D1C` | 337 | `XcSHAFinal` | 8 | [call · 3668](../src/xbox/xbox.cpp#L3668) | 1 | 0E72C6 | — |
+| `293D20` | 323 | `XboxHDKey` | — | [data · 542](../src/xbox/xbox.cpp#L542) | — | read 266541 | — |
+| `293D24` | 325 | `XboxSignatureKey` | — | [data · 542](../src/xbox/xbox.cpp#L542) | — | read 0E19EF | — |
+| `293D28` | 354 | `XboxAlternateSignatureKeys` | — | [data · 543](../src/xbox/xbox.cpp#L543) | — | read 0E19E7 | — |
+| `293D2C` | 40 | `HalDiskCachePartitionCount` | — | [data · 482](../src/xbox/xbox.cpp#L482) | — | read 0E1C66 | — |
+| `293D30` | 67 | `IoCreateSymbolicLink` | 8 | [call · 4056](../src/xbox/xbox.cpp#L4056) | 4 | 0E267B | 3 |
+| `293D34` | 215 | `NtQuerySymbolicLinkObject` | 12 | [call · 4076](../src/xbox/xbox.cpp#L4076) | 2 | 0E27CE | 1 |
+| `293D38` | 203 | `NtOpenSymbolicLinkObject` | 8 | [call · 4065](../src/xbox/xbox.cpp#L4065) | 2 | 0E27A3 | 1 |
+| `293D3C` | 69 | `IoDeleteSymbolicLink` | 4 | [call · 4056](../src/xbox/xbox.cpp#L4056) | 2 | 0E2670 | — |
+| `293D40` | 207 | `NtQueryDirectoryFile` | 40 | [call · 3749](../src/xbox/xbox.cpp#L3749) | 2 | 0E2093 | — |
+| `293D44` | 260 | `RtlAnsiStringToUnicodeString` | 12 | [call · 3731](../src/xbox/xbox.cpp#L3731) | 1 | 0E23CB | — |
+| `293D48` | 308 | `RtlUnicodeStringToAnsiString` | 12 | [call · 3731](../src/xbox/xbox.cpp#L3731) | 1 | 0E2493 | — |
+| `293D4C` | 161 | `KfLowerIrql` | reg | [call · 4208](../src/xbox/xbox.cpp#L4208) | 81 | 0E729F | 1 |
+| `293D50` | 129 | `KeRaiseIrqlToDpcLevel` | 0 | [call · 4208](../src/xbox/xbox.cpp#L4208) | 66 | 0E726C | — |
+| `293D54` | 65 | `IoCreateDevice` | 24 | [call · 4019](../src/xbox/xbox.cpp#L4019) | — | — | — |
+| `293D58` | 145 | `KeSetEvent` | 12 | [call · 4362](../src/xbox/xbox.cpp#L4362) | 21 | 21D0E8 | — |
+| `293D5C` | 159 | `KeWaitForSingleObject` | 20 | [call · 4402](../src/xbox/xbox.cpp#L4402) | 7 | 2158BD | — |
+| `293D60` | 113 | `KeInitializeTimerEx` | 8 | [call · 4327](../src/xbox/xbox.cpp#L4327) | 7 | 0E6C45 | 2 |
+| `293D64` | 107 | `KeInitializeDpc` | 12 | [call · 4320](../src/xbox/xbox.cpp#L4320) | 11 | 0E6C38 | 2 |
+| `293D68` | 74 | `IoInvalidDeviceRequest` | 8 | [call · 4043](../src/xbox/xbox.cpp#L4043) | — | — | — |
+| `293D6C` | 294 | `RtlLeaveCriticalSection` | 4 | [call · 4196](../src/xbox/xbox.cpp#L4196) | 195 | 0E4D7A | 33383 |
+| `293D70` | 277 | `RtlEnterCriticalSection` | 4 | [call · 4185](../src/xbox/xbox.cpp#L4185) | 25 | 0E47CA | 33383 |
+| `293D74` | 85 | `IoSynchronousFsdRequest` | 20 | [call · 4039](../src/xbox/xbox.cpp#L4039) | 1 | 28D8CD | — |
+| `293D78` | 84 | `IoSynchronousDeviceIoControlRequest` | 32 | [call · 4039](../src/xbox/xbox.cpp#L4039) | — | read 28D859 | — |
+| `293D7C` | 149 | `KeSetTimer` | 16 | [call · 4347](../src/xbox/xbox.cpp#L4347) | 10 | 0E6C0D | 1 |
+| `293D80` | 97 | `KeCancelTimer` | 4 | [call · 4359](../src/xbox/xbox.cpp#L4359) | 6 | 20EF5F | — |
+| `293D84` | 326 | `XeImageFileName` | — | [data · 499](../src/xbox/xbox.cpp#L499) | — | read 0E2DDA | — |
+| `293D88` | 189 | `NtCreateEvent` | 16 | [call · 4365](../src/xbox/xbox.cpp#L4365) | 1 | 0E2FB9 | — |
+| `293D8C` | 16 | `ExEventObjectType` | — | [data · 487](../src/xbox/xbox.cpp#L487) | — | read 27C387 | — |
+| `293D90` | 225 | `NtSetEvent` | 8 | [call · 4389](../src/xbox/xbox.cpp#L4389) | 4 | 0E2FEF | — |
+| `293D94` | 193 | `NtCreateSemaphore` | 16 | [call · 4365](../src/xbox/xbox.cpp#L4365) | 1 | 0E3034 | 15 |
+| `293D98` | 222 | `NtReleaseSemaphore` | 12 | [call · 4389](../src/xbox/xbox.cpp#L4389) | 1 | 0E3070 | 22231 |
+| `293D9C` | 234 | `NtWaitForSingleObjectEx` | 16 | [call · 4402](../src/xbox/xbox.cpp#L4402) | 1 | 0E30A7 | 22179 |
+| `293DA0` | 99 | `KeDelayExecutionThread` | 12 | [call · 4313](../src/xbox/xbox.cpp#L4313) | 3 | 0E30F9 | 635 |
+| `293DA4` | 199 | `NtFreeVirtualMemory` | 12 | [call · 4129](../src/xbox/xbox.cpp#L4129) | 9 | 0E32BC | 16 |
+| `293DA8` | 184 | `NtAllocateVirtualMemory` | 20 | [call · 4107](../src/xbox/xbox.cpp#L4107) | 6 | 0E324D | 81 |
+| `293DAC` | 269 | `RtlCompareMemoryUlong` | 12 | [call · 4489](../src/xbox/xbox.cpp#L4489) | 7 | 0E3633 | — |
+| `293DB0` | 291 | `RtlInitializeCriticalSection` | 4 | [call · 4179](../src/xbox/xbox.cpp#L4179) | 6 | 0E46D6 | 15 |
+| `293DB4` | 217 | `NtQueryVirtualMemory` | 8 | [call · 4169](../src/xbox/xbox.cpp#L4169) | — | read 0E44F9 | — |
+| `293DB8` | 302 | `RtlRaiseException` | 4 | [call · 4542](../src/xbox/xbox.cpp#L4542) | 3 | 0E4EC2, 0E57B5, 0E6765 | — |
+| `293DBC` | 344 | `XcVerifyPKCS1Signature` | 12 | [call · 3681](../src/xbox/xbox.cpp#L3681) | 1 | 0E72CC | — |
+| `293DC0` | 355 | `XePublicKeyData` | — | [data · 473](../src/xbox/xbox.cpp#L473) | — | read 0E5E51 | — |
+| `293DC4` | 322 | `XboxHardwareInfo` | — | [data · 471](../src/xbox/xbox.cpp#L471) | — | read 0E65CB | — |
+| `293DC8` | 47 | `HalRegisterShutdownNotification` | 8 | [call · 4511](../src/xbox/xbox.cpp#L4511) | 10 | 0E606A | 1 |
+| `293DCC` | 250 | `ObfDereferenceObject` | reg | [call · 4427](../src/xbox/xbox.cpp#L4427) | 12 | 0E6703 | 2 |
+| `293DD0` | 246 | `ObReferenceObjectByHandle` | 12 | [call · 4419](../src/xbox/xbox.cpp#L4419) | 8 | 0E66D8 | 2 |
+| `293DD4` | 83 | `IoStartPacket` | 12 | [call · 4053](../src/xbox/xbox.cpp#L4053) | — | — | — |
+| `293DD8` | 87 | `IofCompleteRequest` | reg | [call · 4043](../src/xbox/xbox.cpp#L4043) | 1 | 128CE9 | — |
+| `293DDC` | 81 | `IoStartNextPacket` | 4 | [call · 4053](../src/xbox/xbox.cpp#L4053) | — | — | — |
+| `293DE0` | 17 | `ExFreePool` | 4 | [call · 4154](../src/xbox/xbox.cpp#L4154) | 7 | 22FCB8 | — |
+| `293DE4` | 15 | `ExAllocatePoolWithTag` | 8 | [call · 4147](../src/xbox/xbox.cpp#L4147) | 8 | 22FC68 | — |
+| `293DE8` | 359 | `IoMarkIrpMustComplete` | 4 | [call · 4049](../src/xbox/xbox.cpp#L4049) | — | — | — |
+| `293DEC` | 358 | `HalIsResetOrShutdownPending` | 0 | [call · 4527](../src/xbox/xbox.cpp#L4527) | — | — | — |
+| `293DF0` | 44 | `HalGetInterruptVector` | 8 | [call · 4228](../src/xbox/xbox.cpp#L4228) | 5 | 21DFB5, 231745, 237816, 2810CE, 28CB19 | — |
+| `293DF4` | 160 | `KfRaiseIrql` | reg | [call · 4208](../src/xbox/xbox.cpp#L4208) | 2 | 20DDE8 | 1 |
+| `293DF8` | 98 | `KeConnectInterrupt` | 4 | [call · 4259](../src/xbox/xbox.cpp#L4259) | 5 | 21DFD3, 231767, 237837, 28140B, 28CC65 | — |
+| `293DFC` | 109 | `KeInitializeInterrupt` | 28 | [call · 4250](../src/xbox/xbox.cpp#L4250) | 5 | 21DFCC, 231760, 237830, 281112, 28CC5E | — |
+| `293E00` | 151 | `KeStallExecutionProcessor` | 4 | [call · 4295](../src/xbox/xbox.cpp#L4295) | 7 | 236B5B, 236F01, 236F26, 237066, 2370B6, 280DB9, 28CBB4 | — |
+| `293E04` | 324 | `XboxKrnlVersion` | — | [data · 469](../src/xbox/xbox.cpp#L469) | — | read 0E65D2 | — |
+| `293E08` | 143 | `KeSetBasePriorityThread` | 8 | [call · 4299](../src/xbox/xbox.cpp#L4299) | 1 | 0E66FA | 2 |
+| `293E0C` | 259 | `PsThreadObjectType` | — | [data · 487](../src/xbox/xbox.cpp#L487) | — | read 0E66CF | — |
+| `293E10` | 238 | `NtYieldExecution` | 0 | [call · 4319](../src/xbox/xbox.cpp#L4319) | 1 | 0E6770 | — |
+| `293E14` | 258 | `PsTerminateSystemThread` | 4 | [call · 4101](../src/xbox/xbox.cpp#L4101) | 2 | 0E678E | — |
+| `293E18` | 255 | `PsCreateSystemThreadEx` | 40 | [call · 4092](../src/xbox/xbox.cpp#L4092) | 1 | 0E68FD | 3 |
+| `293E1C` | 340 | `XcHMAC` | 28 | [call · 3723](../src/xbox/xbox.cpp#L3723) | 1 | 0E72D2 | — |
+| `293E20` | 279 | `RtlEqualString` | 12 | [call · 4479](../src/xbox/xbox.cpp#L4479) | 1 | 0E6B62 | 48 |
+| `293E24` | 327 | `XeLoadSection` | 4 | [call · 3645](../src/xbox/xbox.cpp#L3645) | 1 | 0E6B91 | — |
+| `293E28` | 328 | `XeUnloadSection` | 4 | [call · 3645](../src/xbox/xbox.cpp#L3645) | 1 | 0E6BB0 | — |
+| `293E2C` | 360 | `HalInitiateShutdown` | 0 | [call · 4528](../src/xbox/xbox.cpp#L4528) | 1 | 0E6C1D | — |
+| `293E30` | 357 | `IdexChannelObject` | — | [data · 489](../src/xbox/xbox.cpp#L489) | — | read 128D76 | — |
+| `293E34` | 173 | `MmGetPhysicalAddress` | 4 | [call · 4168](../src/xbox/xbox.cpp#L4168) | 13 | 232899 | — |
+| `293E38` | 175 | `MmLockUnlockBufferPages` | 12 | **Removed** | 12 | 231CB5, 23248B, 232887, 2328EA, 2360E6, 280B1D, 280BD5, 280E8A, 28CD17, 292A06, 293367, 293829 | — |
+| `293E3C` | 119 | `KeInsertQueueDpc` | 12 | [call · 4342](../src/xbox/xbox.cpp#L4342) | 2 | 2334E2 | — |
+| `293E40` | 176 | `MmLockUnlockPhysicalPage` | 8 | **Removed** | 2 | 293245, 29325E | — |
+| `293E44` | 139 | `KeRestoreFloatingPointState` | 4 | [call · 4281](../src/xbox/xbox.cpp#L4281) | 4 | 211958, 212484, 2124B3, 22BF16 | — |
+| `293E48` | 142 | `KeSaveFloatingPointState` | 4 | [call · 4281](../src/xbox/xbox.cpp#L4281) | 5 | 211848, 21226B, 212469, 21249D, 22BEF8 | — |
+| `293E4C` | 1 | `AvGetSavedDataAddress` | 0 | [call · 4432](../src/xbox/xbox.cpp#L4432) | 3 | 219D85, 21E360, 221C44 | — |
+| `293E50` | 2 | `AvSendTVEncoderOption` | 16 | [call · 4434](../src/xbox/xbox.cpp#L4434) | 5 | 2158F8 | 3 |
+| `293E54` | 3 | `AvSetDisplayMode` | 24 | [call · 4446](../src/xbox/xbox.cpp#L4446) | 1 | 221BCF | — |
+| `293E58` | 4 | `AvSetSavedDataAddress` | 4 | [call · 4457](../src/xbox/xbox.cpp#L4457) | 1 | 221C68 | — |
+| `293E5C` | 46 | `HalReadWritePCISpace` | 24 | [call · 4233](../src/xbox/xbox.cpp#L4233) | — | read 21E049 | — |
+| `293E60` | 100 | `KeDisconnectInterrupt` | 4 | [call · 4259](../src/xbox/xbox.cpp#L4259) | 4 | 21E4F0, 2313CC, 237749, 280E0B | — |
+| `293E64` | 8 | `DbgPrint` | DbgPrint | [call · 4560](../src/xbox/xbox.cpp#L4560) | 1 | 0E72D8 | — |
+| `293E68` | 168 | `MmClaimGpuInstanceMemory` | 8 | **Removed** | 1 | 21FE90 | — |
+| `293E6C` | 23 | `ExQueryPoolBlockSize` | 4 | [call · 4158](../src/xbox/xbox.cpp#L4158) | 2 | 22FC75 | — |
+| `293E70` | 137 | `KeRemoveQueueDpc` | 4 | [call · 4343](../src/xbox/xbox.cpp#L4343) | 5 | 23107A | — |
+| `293E74` | 153 | `KeSynchronizeExecution` | 12 | [call · 4273](../src/xbox/xbox.cpp#L4273) | 1 | 237683 | — |
+| `293E78` | 252 | `PhyGetLinkState` | 4 | [call · 4086](../src/xbox/xbox.cpp#L4086) | 3 | 0E7295 | — |
+| `293E7C` | 253 | `PhyInitialize` | 8 | [call · 4086](../src/xbox/xbox.cpp#L4086) | 2 | 0E728E | — |
+| `293E80` | 349 | `XcBlockCryptCBC` | 28 | [call · 3682](../src/xbox/xbox.cpp#L3682) | 1 | 0E72DE | — |
+| `293E84` | 347 | `XcKeyTable` | 12 | [call · 3682](../src/xbox/xbox.cpp#L3682) | 1 | 0E72E4 | — |
+| `293E88` | 346 | `XcDESKeyParity` | 8 | [call · 3682](../src/xbox/xbox.cpp#L3682) | 1 | 0E72EA | — |
+| `293E8C` | 339 | `XcRC4Crypt` | 12 | [call · 3681](../src/xbox/xbox.cpp#L3681) | 1 | 0E72F0 | — |
+| `293E90` | 338 | `XcRC4Key` | 12 | [call · 3681](../src/xbox/xbox.cpp#L3681) | 1 | 0E72F6 | — |
+| `293E94` | 345 | `XcModExp` | 20 | [call · 3681](../src/xbox/xbox.cpp#L3681) | 1 | 0E72FC | — |
+| `293E98` | 195 | `NtDeleteFile` | 4 | [call · 3738](../src/xbox/xbox.cpp#L3738) | 1 | 272480 | — |
+| `293E9C` | 353 | `XboxLANKey` | — | [data · 542](../src/xbox/xbox.cpp#L542) | — | read 27B8BB | — |
+| `293EA0` | 86 | `IofCallDriver` | reg | [call · 4041](../src/xbox/xbox.cpp#L4041) | 1 | 27D2E3 | — |
+| `293EA4` | 62 | `IoBuildSynchronousFsdRequest` | 28 | [call · 4036](../src/xbox/xbox.cpp#L4036) | 1 | 27D2C7 | — |
+| `293EA8` | 247 | `ObReferenceObjectByName` | 20 | [call · 4030](../src/xbox/xbox.cpp#L4030) | 1 | 27D284 | — |
+| `293EAC` | 150 | `KeSetTimerEx` | 20 | [call · 4347](../src/xbox/xbox.cpp#L4347) | 1 | 280396 | — |
+| `293EB0` | 158 | `KeWaitForMultipleObjects` | 32 | [call · 4402](../src/xbox/xbox.cpp#L4402) | — | — | — |
+| `293EB4` | 126 | `KeQueryPerformanceCounter` | 0 | [call · 4212](../src/xbox/xbox.cpp#L4212) | 1 | 288214 | — |
+| `293EB8` | 127 | `KeQueryPerformanceFrequency` | 0 | [call · 4212](../src/xbox/xbox.cpp#L4212) | 1 | 288228 | — |
+| `293EBC` | 42 | `HalDiskSerialNumber` | — | [data · 554](../src/xbox/xbox.cpp#L554) | — | read 2883E5 | — |
+| `293EC0` | 41 | `HalDiskModelNumber` | — | [data · 553](../src/xbox/xbox.cpp#L553) | — | read 2883D1 | — |
+| `293EC4` | 181 | `MmQueryStatistics` | 4 | **Removed** | 1 | 288325 | — |
+| `293EC8` | 228 | `NtSetSystemTime` | 8 | [call · 4219](../src/xbox/xbox.cpp#L4219) | 1 | 275002 | — |
+| `293ECC` | 312 | `RtlUnwind` | 16 | [call · 4547](../src/xbox/xbox.cpp#L4547) | — | — | — |
+| `293ED0` | 95 | `KeBugCheck` | 4 | [call · 4558](../src/xbox/xbox.cpp#L4558) | 3 | 120279, 1242A9, 124337 | — |
+| `293ED4` | 71 | `IoFileObjectType` | — | [data · 488](../src/xbox/xbox.cpp#L488) | — | — | — |
 
 ## Replaced functions
 
