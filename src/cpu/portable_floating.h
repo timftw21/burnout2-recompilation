@@ -224,12 +224,16 @@ template<unsigned Opcode,unsigned Modrm> inline std::uint32_t portable_x87(void*
                        Modrm==0xF9 || Modrm==0xFB || Modrm==0xFD || Modrm==0xFE || Modrm==0xFF)) {
         const auto a=fp_get(s,0);const auto b=(Modrm==0xF1 || Modrm==0xF3 || Modrm==0xF9 || Modrm==0xFD)?fp_get(s,1):extFloat80_t{};
         if constexpr(Modrm==0xF2 || Modrm==0xFB || Modrm==0xFE || Modrm==0xFF)
-            if((a.signExp&0x7FFF)>=0x403E && (a.signExp&0x7FFF)!=0x7FFF) {fp_word(s,4,fp_word(s,4)|0x400U);return 0;}
+            if((a.signExp&0x7FFF)>=0x403E && (a.signExp&0x7FFF)!=0x7FFF && (a.signif>>63)) {fp_word(s,4,fp_word(s,4)|0x400U);return 0;}
         const auto result=x87_transcend<Modrm>(a,b);
         if(!(softfloat_exceptionFlags&(softfloat_flag_invalid|softfloat_flag_infinite)) &&
            fp_denormal_operands(a,b) && fp_raise_denormal(s)) return 0;
         if constexpr(Modrm==0xF1 || Modrm==0xF3 || Modrm==0xF9) {fp_set(s,1,result);fp_pop(s);}
-        else {fp_set(s,0,result);if constexpr(Modrm==0xF2) fp_push(s,i32_to_extF80(1));if constexpr(Modrm==0xFB) fp_push(s,x87_transcend<0xFF>(a,{}));}
+        else {
+            fp_set(s,0,result);
+            if constexpr(Modrm==0xF2) fp_push(s,fp_unordered(result)?result:i32_to_extF80(1));
+            if constexpr(Modrm==0xFB) fp_push(s,x87_transcend<0xFF>(a,{}));
+        }
         fp_word(s,4,fp_word(s,4)&~0x400U);
     } else throw std::runtime_error("Unsupported ARM x87 instruction");
     fp_end(s);return flags;

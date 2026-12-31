@@ -51,7 +51,8 @@ public:
     Input& operator=(const Input&)=delete;
     void event(const SDL_Event&);
     void update(bool force=false);
-    void keyboard(bool enabled) {keyboard_=enabled;updated_=0;}
+    void keyboard(bool enabled);
+    std::uint64_t generation(unsigned port) const {return generations_.at(port);}
     void capture_keyboard(bool captured) {capture_keyboard_=captured;}
     void bindings(const KeyboardBindings& value) {bindings_=value;updated_=0;}
     void controller_bindings(const ControllerProfiles&);
@@ -69,6 +70,7 @@ public:
     bool quit_requested=false;
 private:
     void refresh();
+    void map_pressure(unsigned port);
     bool keyboard_,pump_events_;
     bool capture_keyboard_=false;
     KeyboardBindings bindings_=default_keyboard_bindings();
@@ -81,6 +83,10 @@ private:
     } capture_;
     std::array<SDL_Gamepad*,4> devices_{};
     std::array<GamepadState,4> states_{};
+    std::array<std::uint64_t,4> generations_{};
+    // SDL can expose a pressure axis as a thresholded gamepad button.
+    struct Pressure {int axis=-1,minimum=0,maximum=0;};
+    std::array<std::array<Pressure,32>,4> pressure_{};
     struct Rumble {std::uint16_t low=0,high=0;std::uint64_t renew=0;};
     std::array<Rumble,4> rumble_{};
     std::uint64_t updated_=0;

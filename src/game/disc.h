@@ -24,10 +24,12 @@ public:
     // The accepted executable this disc's default.xbe matches (any listed release), or null.
     const target::Executable* executable();
     std::uint64_t size() const { return file_.size(); }
+    std::uint64_t creation_time() const { return creation_time_; }
     void extract(std::string_view path, const std::filesystem::path& output);
 private:
     File file_;
     DiscEntry root_;
+    std::uint64_t creation_time_=0;
     std::vector<DiscEntry> directory(const DiscEntry& entry);
 };
 }

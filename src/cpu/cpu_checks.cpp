@@ -728,16 +728,10 @@ unsigned check_segment_setup() {
     const auto unaligned=[&]<class T>() {
         constexpr auto expected=static_cast<T>(0xA1B2C3D4);
         memory.store<T>(gdt+1,expected);
-        const auto reject=[&](auto operation) {
-            bool unsupported=false;
-            try {operation();} catch(const std::runtime_error& error) {
-                unsupported=std::string_view(error.what())=="Unaligned guest atomic memory is unsupported on ARM";
-            }
-            require(unsupported && memory.load<T>(gdt+1)==expected,"ARM unaligned atomic rejection changed memory or was lost");
-        };
-        reject([&]{memory.exchange<T>(gdt+1,7);});
-        reject([&]{memory.fetch_add<T>(gdt+1,3);});
-        reject([&]{memory.compare_exchange<T>(gdt+1,expected,7);});
+        require(memory.exchange<T>(gdt+1,7)==expected,"ARM misaligned exchange lost the old word");
+        require(memory.fetch_add<T>(gdt+1,3)==7,"ARM misaligned add lost the old word");
+        require(memory.compare_exchange<T>(gdt+1,10,expected)==10 && memory.load<T>(gdt+1)==expected,
+            "ARM misaligned compare/exchange lost the replacement");
     };
     unaligned.operator()<std::uint16_t>();unaligned.operator()<std::uint32_t>();
     return 15;

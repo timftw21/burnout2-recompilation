@@ -290,7 +290,8 @@ public:
         const auto width=ins.mnemonic==ZYDIS_MNEMONIC_MOVD?4U:8U;
         if(memory_operand) {
             if(memory_operand->size!=width*8) throw std::runtime_error("Unexpected MMX memory width");
-            pointer="ram.access("+address(*memory_operand)+','+std::to_string(width)+')';
+            pointer=((memory_operand->actions&ZYDIS_OPERAND_ACTION_MASK_WRITE)?"ram.writable(":"ram.access(")+
+                address(*memory_operand)+','+std::to_string(width)+')';
         }
         const bool register_write=register_operand==&instruction.operands[0];
         if(register_operand) {
@@ -366,7 +367,8 @@ public:
                 body << "cpu.game_timing ? static_cast<void*>(&cpu.game_timing->loading_delta) : ";
             if(instruction.address==0x8C932 || instruction.address==0xB9748)
                 body << "cpu.presentation && cpu.game_timing && cpu.game_timing->started ? static_cast<void*>(&cpu.game_timing->render_delta) : ";
-            body << "ram.access(fp_address," << memory->size/8 << ");\n";
+            body << ((memory->actions&ZYDIS_OPERAND_ACTION_MASK_WRITE)?"ram.writable(":"ram.access(")
+                 << "fp_address," << memory->size/8 << ");\n";
         }
         if (!control) {
             const auto pc=fixed_addresses.empty()?constant(instruction.address):
@@ -420,7 +422,7 @@ public:
             auto operand=ranges[i].operand;operand.mem.disp.has_displacement=true;operand.mem.disp.value=ranges[i].first;
             body << "        const auto fp_range_address_" << i << '=' << address(operand) << ";\n"
                  << "        auto* fp_range_" << i << "=static_cast<std::byte*>(memory.try_access(fp_range_address_" << i << ','
-                 << ranges[i].last-ranges[i].first << "ULL));\n";
+                 << ranges[i].last-ranges[i].first << "ULL,true));\n";
             if(!ready.empty()) ready+=" && ";ready+=std::format("fp_range_{}",i);
         }
         body << "        if(" << (ranges.empty()?"true":ready) << ") {\n";
@@ -494,7 +496,7 @@ public:
         body << "    if(!cpu.diagnostic) {\n        const std::array<void*," << ranges.size() << "> mmx_operands{{\n";
         for(unsigned i=0;i<ranges.size();++i) {
             auto operand=ranges[i].operand;operand.mem.disp.has_displacement=true;operand.mem.disp.value=ranges[i].first;
-            body << "            memory.try_access(" << address(operand) << ',' << ranges[i].last-ranges[i].first+8 << "ULL),\n";
+            body << "            memory.try_access(" << address(operand) << ',' << ranges[i].last-ranges[i].first+8 << "ULL,true),\n";
             if(!ready.empty()) ready+=" && ";ready+=std::format("mmx_operands[{}]",i);
             if(ranges[i].store_alignment>=0) ready+=std::format(" && (reinterpret_cast<std::uintptr_t>(mmx_operands[{}])&7U)=={}U",
                 i,(static_cast<std::uint64_t>(ranges[i].first)-unsigned(ranges[i].store_alignment))&7U);
@@ -816,6 +818,12 @@ public:
             if(batchable_mmx_copy(instruction)) mmx_run(run->second);else x87_run(run->second);
         }
         bool terminator = false;
+        // Keep live registers local on the normal path. Only a fault enters
+        // the title's exception chain and reloads the edited guest context.
+        const bool fault_site=ins.mnemonic==ZYDIS_MNEMONIC_DIV || ins.mnemonic==ZYDIS_MNEMONIC_IDIV ||
+            ins.mnemonic==ZYDIS_MNEMONIC_MOVNTPS || (ins.mnemonic==ZYDIS_MNEMONIC_MOVAPS &&
+            (operands[0].type==ZYDIS_OPERAND_TYPE_MEMORY || operands[1].type==ZYDIS_OPERAND_TYPE_MEMORY));
+        if(fault_site) {calls=restores=true;body << "    for(;;) try {\n";}
         switch (ins.mnemonic) {
         case ZYDIS_MNEMONIC_SAHF:
             uses_flags=writes_flags=true;
@@ -887,7 +895,7 @@ public:
             break;
         case ZYDIS_MNEMONIC_SGDT:
             body << "    const auto location=" << address(operands[0]) << ";\n"
-                << "    ram.access(location,6);\n    ram.store<std::uint16_t>(location,cpu.gdt_limit);\n"
+                << "    ram.writable(location,6);\n    ram.store<std::uint16_t>(location,cpu.gdt_limit);\n"
                 << "    ram.store<std::uint32_t>(location+2,cpu.gdt_base);\n";
             break;
         case ZYDIS_MNEMONIC_PREFETCHNTA:
@@ -931,7 +939,7 @@ public:
             const auto& register_operand=operands[store?1:0];
             const auto storage="cpu.floating.xmm["+std::to_string(xmm_register(register_operand.reg.value))+"].data()+"+
                 (ins.mnemonic==ZYDIS_MNEMONIC_MOVHPS?"2":"0");
-            const auto mapped="ram.access("+address(memory_operand)+",8)";
+            const auto mapped=(store?"ram.writable(":"ram.access(")+address(memory_operand)+",8)";
             body << "    std::memcpy(" << (store?mapped:storage) << ',' << (store?storage:mapped) << ",8);\n";
             break;
         }
@@ -940,7 +948,8 @@ public:
             const bool scalar=ins.mnemonic==ZYDIS_MNEMONIC_MOVSS;
             if (ins.mnemonic==ZYDIS_MNEMONIC_MOVAPS) for(unsigned i=0;i<2;++i)
                 if(operands[i].type==ZYDIS_OPERAND_TYPE_MEMORY)
-                    body << "    if(" << address(operands[i]) << "&15U) throw std::runtime_error(\"Unaligned guest MOVAPS\");\n";
+                    body << "    if(" << address(operands[i]) << "&15U) throw b2::GuestTrap(13,0,0,"
+                         << address(operands[i]) << ',' << (i==0?"true":"false") << ");\n";
             auto value=vector(operands[1],scalar);
             if (scalar && operands[0].type==ZYDIS_OPERAND_TYPE_REGISTER && operands[1].type==ZYDIS_OPERAND_TYPE_REGISTER)
                 value="_mm_move_ss("+vector(operands[0])+','+value+')';
@@ -1394,6 +1403,9 @@ public:
                 x87(instruction);
             } else throw std::runtime_error("Instruction has no native lowering yet");
         }
+        if(fault_site) body << "        break;\n    } catch(const b2::GuestTrap& fault) {\n"
+            << "        commit(); const auto retry=b2::handle_fault(cpu,fault," << constant(instruction.address)
+            << ',' << constant(next) << "); restore(); if(!retry) break;\n    }\n";
         if (!terminator && !falls_through) body << "    goto " << label(next) << ";\n";
         body << "}\n";
     }

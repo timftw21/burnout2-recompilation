@@ -9,12 +9,23 @@ namespace {
 thread_local FloatingState* active=nullptr;
 struct HostState {FloatingState* previous;unsigned control;};
 static_assert(sizeof(HostState)<=112);
-template<class T> T* atomic_pointer(void* pointer) {
-#ifdef __aarch64__
-    if(reinterpret_cast<std::uintptr_t>(pointer)&(alignof(T)-1))
-        throw std::runtime_error("Unaligned guest atomic memory is unsupported on ARM");
-#endif
-    return static_cast<T*>(pointer);
+template<class T> T atomic_update(void* pointer,T value,T expected,bool add,bool compare) {
+    if(!(reinterpret_cast<std::uintptr_t>(pointer)&(alignof(T)-1))) {
+        auto& target=*static_cast<T*>(pointer);
+        std::atomic_ref<T> word(target);
+        if(add) return word.fetch_add(value);
+        if(!compare) return word.exchange(value);
+        word.compare_exchange_strong(expected,value);return expected;
+    }
+    // Xbox threads run serially on one CPU. No fiber switch is possible
+    // here. Keep misaligned accesses byte-safe even across a word boundary.
+    static std::atomic_flag busy{};
+    while(busy.test_and_set()) {}
+    T old;std::memcpy(&old,pointer,sizeof(T));
+    if(add) value=static_cast<T>(old+value);
+    if(!compare || old==expected) std::memcpy(pointer,&value,sizeof(T));
+    busy.clear();
+    return old;
 }
 struct MathWorkspace {alignas(std::max_align_t) std::array<std::byte,65536> bytes{};std::size_t used=0;bool active=false;};
 thread_local MathWorkspace workspace;
@@ -52,7 +63,7 @@ struct MathCall {
     }
 };
 struct Transcend {
-    mpfr_t a,b,result,scratch;
+    mpfr_t a,b,result,scratch,trig_scale;
     Transcend() {
         static const bool ready=[] {
             if(!mpfr_buildopt_tls_p()) throw std::runtime_error("Extended math requires a thread-safe MPFR build");
@@ -60,8 +71,16 @@ struct Transcend {
             mp_set_memory_functions(math_allocate,math_resize,math_free);return true;
         }();
         (void)ready;mpfr_inits2(192,a,b,scratch,(mpfr_ptr)nullptr);mpfr_init2(result,64);
+        // Intel's x87 argument reduction uses a 66-significant-bit pi.
+        // Scale at high precision before MPFR reduces by its own pi.
+        mpfr_init2(trig_scale,192);mpfr_const_pi(trig_scale,MPFR_RNDN);
+        mpfr_t period;mpfr_init2(period,66);mpfr_set(period,trig_scale,MPFR_RNDN);
+        mpfr_div(trig_scale,trig_scale,period,MPFR_RNDN);mpfr_clear(period);
+        // A later trig reduction may need a longer constant. Discard the
+        // construction-time cache before the fixed temporary arena is active.
+        mpfr_free_cache2(MPFR_FREE_LOCAL_CACHE);
     }
-    ~Transcend() {mpfr_clears(a,b,result,scratch,(mpfr_ptr)nullptr);}
+    ~Transcend() {mpfr_clears(a,b,result,scratch,trig_scale,(mpfr_ptr)nullptr);}
 };
 thread_local Transcend math;
 void set(mpfr_ptr output,extFloat80_t value) {
@@ -87,10 +106,21 @@ extFloat80_t get(mpfr_srcptr value) {
 }
 FloatingState& portable_floating() {if(!active) throw std::runtime_error("ARM floating operation outside a guest scope");return *active;}
 template<unsigned Operation> extFloat80_t x87_transcend(extFloat80_t a,extFloat80_t b) {
+    // MPFR has a single NaN. Let the x86 SoftFloat specialization choose
+    // the payload, quiet signalling inputs and set the invalid flag first.
+    if(fp_unordered(a) || fp_unordered(b)) {
+        if(((a.signExp&0x7FFF) && !(a.signif>>63)) || ((b.signExp&0x7FFF) && !(b.signif>>63))) {
+            softfloat_raiseFlags(softfloat_flag_invalid);return fp_indefinite;
+        }
+        return extF80_add(a,b);
+    }
     // Persistent values are prepared at guest entry. GMP's supported allocator
     // hooks keep all per-operation temporary storage in this fixed workspace.
     (void)&math;MathCall call;
-    set(math.a,a);set(math.b,b);mpfr_clear_flags();
+    set(math.a,a);set(math.b,b);
+    if constexpr(Operation==0xF2 || Operation==0xFB || Operation==0xFE || Operation==0xFF)
+        mpfr_mul(math.a,math.a,math.trig_scale,MPFR_RNDN);
+    mpfr_clear_flags();
     constexpr mpfr_rnd_t modes[]={MPFR_RNDN,MPFR_RNDZ,MPFR_RNDD,MPFR_RNDU};
     const auto rounding=modes[std::min<unsigned>(softfloat_roundingMode,3)];int inexact=0;
     if constexpr(Operation==0xF0) {mpfr_const_log2(math.scratch,MPFR_RNDN);mpfr_mul(math.scratch,math.scratch,math.a,MPFR_RNDN);inexact=mpfr_expm1(math.result,math.scratch,rounding);}
@@ -133,9 +163,9 @@ void B2_ASM b2_fp_snapshot(void* output) {
     b2::FloatingState state;b2::fp_reset(state);std::memcpy(output,state.image.data(),108);
 }
 #define B2_ATOMIC(Bits,Type) \
-    std::uint32_t B2_ASM b2_exchange##Bits(void* p,std::uint32_t v) {return __atomic_exchange_n(b2::atomic_pointer<Type>(p),Type(v),__ATOMIC_SEQ_CST);} \
-    std::uint32_t B2_ASM b2_fetch_add##Bits(void* p,std::uint32_t v) {return __atomic_fetch_add(b2::atomic_pointer<Type>(p),Type(v),__ATOMIC_SEQ_CST);} \
-    std::uint32_t B2_ASM b2_compare_exchange##Bits(void* p,std::uint32_t expected,std::uint32_t v) {auto old=Type(expected);__atomic_compare_exchange_n(b2::atomic_pointer<Type>(p),&old,Type(v),false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);return old;}
+    std::uint32_t B2_ASM b2_exchange##Bits(void* p,std::uint32_t v) {return b2::atomic_update<Type>(p,Type(v),0,false,false);} \
+    std::uint32_t B2_ASM b2_fetch_add##Bits(void* p,std::uint32_t v) {return b2::atomic_update<Type>(p,Type(v),0,true,false);} \
+    std::uint32_t B2_ASM b2_compare_exchange##Bits(void* p,std::uint32_t expected,std::uint32_t v) {return b2::atomic_update<Type>(p,Type(v),Type(expected),false,true);}
 B2_ATOMIC(8,std::uint8_t)
 B2_ATOMIC(16,std::uint16_t)
 B2_ATOMIC(32,std::uint32_t)

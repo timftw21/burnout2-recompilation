@@ -24,6 +24,7 @@ Disc::Disc(const std::filesystem::path& path) : file_(path) {
     if (!is_magic(0) || !is_magic(sector_size - magic.size()))
         throw std::runtime_error("Not an Xbox XISO image");
     root_ = {"", u32(header, 0x14), u32(header, 0x18), 0x10};
+    creation_time_=u32(header,0x1C)|(std::uint64_t(u32(header,0x20))<<32);
     file_.check(root_.sector * sector_size, root_.size);
 }
 

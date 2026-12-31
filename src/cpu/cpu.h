@@ -27,6 +27,7 @@ std::uint32_t B2_ASM b2_compare_exchange32(void*,std::uint32_t,std::uint32_t);
 }
 class Memory;
 struct Cpu;
+class GuestTrap;
 class Presentation;
 class Achievements;
 struct KernelServices {
@@ -34,6 +35,7 @@ struct KernelServices {
     std::array<void (*)(void*, Cpu&, Memory&), 512> entries{};
     std::uint32_t (*read_port)(void*,std::uint16_t,unsigned) = nullptr;
     void (*write_port)(void*,std::uint16_t,unsigned,std::uint32_t) = nullptr;
+    bool (*exception)(void*,Cpu&,const GuestTrap&)=nullptr;
 };
 struct GuestClock {
     void* context = nullptr;
@@ -161,10 +163,13 @@ void write_port(Cpu&,std::uint16_t,unsigned,std::uint32_t);
 
 class GuestTrap : public std::runtime_error {
 public:
-    GuestTrap(unsigned vector, std::uint32_t address, std::uint32_t resume);
+    GuestTrap(unsigned vector, std::uint32_t address, std::uint32_t resume,
+              std::uint32_t operand=0,bool write=false);
     const unsigned vector;
-    const std::uint32_t address, resume;
+    const std::uint32_t address, resume, operand;
+    const bool write;
 };
+bool handle_fault(Cpu&,const GuestTrap&,std::uint32_t instruction,std::uint32_t next);
 inline std::uint64_t read_timestamp(const Cpu& cpu) {
     if (!cpu.clock || !cpu.clock->read_cycles) throw std::runtime_error("Guest timestamp counter has no clock binding");
     return cpu.clock->read_cycles(cpu.clock->context);
@@ -179,44 +184,58 @@ template<std::uint32_t Ordinal> void call_kernel(Cpu& cpu, Memory& memory) {
 
 class Memory {
 public:
+    // A span from the start of each 4 KiB page, including the following
+    // page when allowed. One lookup covers even a straddling vector access.
+    struct PageAccess {std::uint16_t read=8192,write=8192;};
+    void protect(std::span<PageAccess> pages);
+    void protect(std::uint32_t base,std::uint32_t size,bool read,bool write);
     class Primary {
         friend class Memory;
         Memory& owner_;
         const std::uint32_t base_,alias_base_,alias_begin_;
         const std::span<std::byte> bytes_;
+        const PageAccess* const pages_;
         const std::uint32_t word_limit_;
         explicit Primary(Memory& owner):owner_(owner),base_(owner.base_),
             alias_base_(base_|~owner.primary_alias_mask_),
-            alias_begin_(owner.primary_alias_begin_|~owner.primary_alias_mask_),bytes_(owner.bytes_),
+            alias_begin_(owner.primary_alias_begin_|~owner.primary_alias_mask_),bytes_(owner.bytes_),pages_(owner.primary_pages_),
             word_limit_(bytes_.size()>=4?static_cast<std::uint32_t>(bytes_.size()-3):0) {}
         // map() only folds a suffix above primary RAM that shares its end.
         // Both offsets therefore use the same upper bound. Check the start
         // of the alias separately to leave the kernel prefix untouched.
-        __forceinline std::byte* pointer(std::uint32_t address,std::size_t size) const {
+        template<bool Write> __forceinline std::byte* pointer(std::uint32_t address,std::size_t size) const {
             // Keep ordinary word loads and stores independent of alias selection.
+            auto offset=address-base_;
             if(size==4) {
-                const auto direct=address-base_;
-                if(direct<word_limit_) return bytes_.data()+direct;
-                const auto alias=address-alias_base_;
-                return address>=alias_begin_ && alias<word_limit_?bytes_.data()+alias:nullptr;
+                if(offset>=word_limit_) {
+                    offset=address-alias_base_;
+                    if(address<alias_begin_ || offset>=word_limit_) return nullptr;
+                }
+            } else {
+                if(address>=alias_begin_) offset=address-alias_base_;
+                if(!size || size>UINT32_MAX || std::uint64_t(offset)+size>bytes_.size()) return nullptr;
             }
-            const auto offset=address-(address>=alias_begin_?alias_base_:base_);
-            // Primary storage cannot wrap. An underflow offset is at least
-            // its length, so only positive widths can use this 32-bit offset.
-            if(size && size<=UINT32_MAX && std::uint64_t(offset)+size<=bytes_.size()) return bytes_.data()+offset;
-            return nullptr;
+            if(pages_) {
+                const auto& page=pages_[offset>>12];
+                if((offset&4095)+size>(Write?page.write:page.read)) return nullptr;
+            }
+            return bytes_.data()+offset;
         }
         template<class T> static __declspec(noinline) T load_other(Memory& owner,std::uint32_t address) {return owner.load<T>(address);}
         template<class T> static __declspec(noinline) void store_other(Memory& owner,std::uint32_t address,T value) {owner.store<T>(address,value);}
-        static __declspec(noinline) void* access_other(Memory& owner,std::uint32_t address,std::size_t size) {return owner.access(address,size);}
+        static __declspec(noinline) void* access_other(Memory& owner,std::uint32_t address,std::size_t size,bool write) {return owner.pointer(address,size,write);}
     public:
         __forceinline void* access(std::uint32_t address,std::size_t size) const {
-            if(auto* p=pointer(address,size)) [[likely]] return p;
-            return access_other(owner_,address,size);
+            if(auto* p=pointer<false>(address,size)) [[likely]] return p;
+            return access_other(owner_,address,size,false);
+        }
+        __forceinline void* writable(std::uint32_t address,std::size_t size) const {
+            if(auto* p=pointer<true>(address,size)) [[likely]] return p;
+            return access_other(owner_,address,size,true);
         }
         template<class T> __forceinline T load(std::uint32_t address) const {
             static_assert(std::is_unsigned_v<T>);
-            if(auto* p=pointer(address,sizeof(T))) [[likely]] {
+            if(auto* p=pointer<false>(address,sizeof(T))) [[likely]] {
                 T value;std::memcpy(&value,p,sizeof(T));
                 if constexpr(std::endian::native==std::endian::big) value=std::byteswap(value);
                 return value;
@@ -225,7 +244,7 @@ public:
         }
         template<class T> __forceinline void store(std::uint32_t address,T value) const {
             static_assert(std::is_unsigned_v<T>);
-            if(auto* p=pointer(address,sizeof(T))) [[likely]] {
+            if(auto* p=pointer<true>(address,sizeof(T))) [[likely]] {
                 if constexpr(std::endian::native==std::endian::big) value=std::byteswap(value);
                 std::memcpy(p,&value,sizeof(T));
             } else store_other(owner_,address,value);
@@ -241,6 +260,7 @@ public:
         map(parent.base_,parent.bytes_);
         for(unsigned i=0;i<parent.region_count_;++i) map(parent.regions_[i].base,parent.regions_[i].bytes);
         io_=parent.io_;io_count_=parent.io_count_;io_floor_=parent.io_floor_;
+        protected_ram_=parent.protected_ram_;pages_=parent.pages_;
     }
     void map(std::uint32_t base,std::span<std::byte> bytes) {
         const auto end=static_cast<std::uint64_t>(base)+bytes.size();
@@ -264,10 +284,19 @@ public:
         }
     }
     void* access(std::uint32_t address, std::size_t size) const { return pointer(address,size); }
-    __forceinline void* try_access(std::uint32_t address,std::size_t size) const noexcept {
+    void* writable(std::uint32_t address,std::size_t size) const { return pointer(address,size,true); }
+    __forceinline void* try_access(std::uint32_t address,std::size_t size,bool write=false) const noexcept {
         const auto offset=static_cast<std::uint64_t>(primary_address(address))-base_;
-        if(offset<=bytes_.size() && size<=bytes_.size()-offset) return bytes_.data()+offset;
-        return try_mapped(address,size);
+        auto* result=offset<=bytes_.size() && size<=bytes_.size()-offset?bytes_.data()+offset:try_mapped(address,size);
+        if(!pages_.empty() && size && result) {
+            const auto physical=reinterpret_cast<std::uintptr_t>(result)-reinterpret_cast<std::uintptr_t>(protected_ram_);
+            if(physical<pages_.size()*4096) {
+                const auto& page=pages_[physical>>12];
+                if(size+(physical&4095)>(write?page.write:page.read) &&
+                   !permitted(physical,size,write)) return nullptr;
+            }
+        }
+        return result;
     }
     void prefetch(std::uint32_t address) const {
         address=primary_address(address);
@@ -275,19 +304,19 @@ public:
             _mm_prefetch(reinterpret_cast<const char*>(bytes_.data()+(address-base_)),_MM_HINT_NTA);
     }
     template<class T> T exchange(std::uint32_t address,T value) {
-        auto* target=pointer(address,sizeof(T));
+        auto* target=pointer(address,sizeof(T),true);
         if constexpr(sizeof(T)==1) return static_cast<T>(b2_exchange8(target,value));
         else if constexpr(sizeof(T)==2) return static_cast<T>(b2_exchange16(target,value));
         else { static_assert(sizeof(T)==4); return b2_exchange32(target,value); }
     }
     template<class T> T fetch_add(std::uint32_t address,T value) {
-        auto* target=pointer(address,sizeof(T));
+        auto* target=pointer(address,sizeof(T),true);
         if constexpr(sizeof(T)==1) return static_cast<T>(b2_fetch_add8(target,value));
         else if constexpr(sizeof(T)==2) return static_cast<T>(b2_fetch_add16(target,value));
         else { static_assert(sizeof(T)==4); return b2_fetch_add32(target,value); }
     }
     template<class T> T compare_exchange(std::uint32_t address,T expected,T desired) {
-        auto* target=pointer(address,sizeof(T));
+        auto* target=pointer(address,sizeof(T),true);
         if constexpr(sizeof(T)==1) return static_cast<T>(b2_compare_exchange8(target,expected,desired));
         else if constexpr(sizeof(T)==2) return static_cast<T>(b2_compare_exchange16(target,expected,desired));
         else { static_assert(sizeof(T)==4); return b2_compare_exchange32(target,expected,desired); }
@@ -304,7 +333,7 @@ public:
         static_assert(std::is_unsigned_v<T>);
         if(address>=io_floor_) {store_io(address,value);return;}
         if constexpr (std::endian::native == std::endian::big) value = std::byteswap(value);
-        std::memcpy(pointer(address, sizeof(T)), &value, sizeof(T));
+        std::memcpy(pointer(address, sizeof(T),true), &value, sizeof(T));
     }
     template<class T> void move_elements(std::uint32_t destination, std::uint32_t source,
                                          std::uint32_t count, bool descending) {
@@ -321,7 +350,7 @@ public:
             }
             return;
         }
-        auto* to = pointer(static_cast<std::uint32_t>(destination - displacement), size);
+        auto* to = pointer(static_cast<std::uint32_t>(destination - displacement), size,true);
         const auto* from = pointer(static_cast<std::uint32_t>(source - displacement), size);
         // Distinct cached/uncached guest addresses can name the same storage.
         // Overlap and traversal order depend on that storage, not the aliases.
@@ -348,7 +377,7 @@ public:
             for(std::uint32_t i=0;i<count;++i) store<T>(destination+(descending?0U-i:i)*static_cast<std::uint32_t>(sizeof(T)),value);
             return;
         }
-        auto* to = pointer(static_cast<std::uint32_t>(destination - displacement), size);
+        auto* to = pointer(static_cast<std::uint32_t>(destination - displacement), size,true);
         if constexpr (sizeof(T) == 1) std::memset(to, value, static_cast<std::size_t>(size));
         else for (std::uint32_t i = 0; i < count; ++i) std::memcpy(to + i * sizeof(T), &value, sizeof(T));
     }
@@ -386,7 +415,7 @@ private:
             return;
         }
         if constexpr(std::endian::native==std::endian::big) value=std::byteswap(value);
-        std::memcpy(pointer(address,sizeof(T)),&value,sizeof(T));
+        std::memcpy(pointer(address,sizeof(T),true),&value,sizeof(T));
     }
     struct IoRegion {std::uint32_t base,size;void* context;IoRead read;IoWrite write;};
     const IoRegion* find_io(std::uint32_t address,std::uint64_t size) const {
@@ -408,20 +437,22 @@ private:
         const auto folded=address&primary_alias_mask_;
         return folded>=primary_alias_begin_?folded:address;
     }
-    __forceinline std::byte* pointer(std::uint32_t address,std::size_t size) const {
-        const auto offset=static_cast<std::uint64_t>(primary_address(address))-base_;
-        if(offset<=bytes_.size() && size<=bytes_.size()-offset) return bytes_.data()+offset;
-        if(auto* result=try_mapped(address,size)) return result;
-        invalid_access(address,size);
+    __forceinline std::byte* pointer(std::uint32_t address,std::size_t size,bool write=false) const {
+        if(auto* result=try_access(address,size,write)) [[likely]] return static_cast<std::byte*>(result);
+        invalid_access(address,write);
     }
-    [[noreturn]] __declspec(noinline) static void invalid_access(std::uint32_t address,std::size_t size);
+    [[noreturn]] __declspec(noinline) static void invalid_access(std::uint32_t address,bool write);
+    __declspec(noinline) bool permitted(std::size_t offset,std::size_t size,bool write) const noexcept;
+    std::span<PageAccess> pages_;
+    const PageAccess* primary_pages_=nullptr;
+    const std::byte* protected_ram_=nullptr;
     const std::uint32_t base_;
     const std::span<std::byte> bytes_;
     std::uint32_t primary_alias_mask_=UINT32_MAX,primary_alias_begin_=0;
     struct Region { std::uint32_t base; std::span<std::byte> bytes; };
     std::array<Region,8> regions_{};
     unsigned region_count_=0;
-    std::array<IoRegion,4> io_{};
+    std::array<IoRegion,5> io_{};
     unsigned io_count_=0;
     std::uint32_t io_floor_=UINT32_MAX;
 };
@@ -449,11 +480,11 @@ template<class MemoryType> inline __m128 load_vector(const MemoryType& memory,st
     return value;
 }
 template<class MemoryType> inline void store_vector(MemoryType& memory,std::uint32_t address,__m128 value,bool scalar) {
-    std::memcpy(memory.access(address,scalar?4:16),&value,scalar?4:16);
+    std::memcpy(memory.writable(address,scalar?4:16),&value,scalar?4:16);
 }
 template<class MemoryType> inline void stream_vector(MemoryType& memory,std::uint32_t address,__m128 value) {
-    if(address&15U) throw std::runtime_error("Unaligned guest MOVNTPS");
-    auto* target=memory.access(address,16);
+    if(address&15U) throw GuestTrap(13,0,0,address,true);
+    auto* target=memory.writable(address,16);
     if(reinterpret_cast<std::uintptr_t>(target)&15U) std::memcpy(target,&value,16);
     else _mm_stream_ps(reinterpret_cast<float*>(target),value);
 }
@@ -630,7 +661,7 @@ template<unsigned Bits, bool Signed> constexpr Product multiply(std::uint32_t fl
 struct Quotient { std::uint32_t value, remainder; };
 template<unsigned Bits, bool Signed> Quotient divide(std::uint64_t dividend, std::uint32_t divisor) {
     divisor &= mask<Bits>;
-    if (!divisor) throw std::runtime_error("Guest integer division by zero");
+    if (!divisor) throw GuestTrap(0,0,0);
     if constexpr (Signed) {
         std::int64_t numerator;
         if constexpr (Bits == 32) numerator = std::bit_cast<std::int64_t>(dividend);
@@ -639,14 +670,14 @@ template<unsigned Bits, bool Signed> Quotient divide(std::uint64_t dividend, std
             numerator = static_cast<std::int64_t>((dividend & ((high << 1) - 1)) ^ high) - static_cast<std::int64_t>(high);
         }
         const auto denominator = std::bit_cast<std::int32_t>(sign_extend<Bits>(divisor));
-        if (numerator == INT64_MIN && denominator == -1) throw std::runtime_error("Guest integer division overflow");
+        if (numerator == INT64_MIN && denominator == -1) throw GuestTrap(0,0,0);
         const auto quotient = numerator / denominator;
         if (quotient < -(1LL << (Bits - 1)) || quotient > (1LL << (Bits - 1)) - 1)
-            throw std::runtime_error("Guest integer division overflow");
+            throw GuestTrap(0,0,0);
         return {static_cast<std::uint32_t>(quotient) & mask<Bits>, static_cast<std::uint32_t>(numerator % denominator) & mask<Bits>};
     } else {
         const auto quotient = dividend / divisor;
-        if (quotient > mask<Bits>) throw std::runtime_error("Guest integer division overflow");
+        if (quotient > mask<Bits>) throw GuestTrap(0,0,0);
         return {static_cast<std::uint32_t>(quotient), static_cast<std::uint32_t>(dividend % divisor)};
     }
 }

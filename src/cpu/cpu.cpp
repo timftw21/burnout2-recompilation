@@ -3,6 +3,16 @@
 #include <cmath>
 
 namespace b2 {
+bool handle_fault(Cpu& cpu,const GuestTrap& trap,std::uint32_t instruction,std::uint32_t next) {
+    cpu.eip=instruction;
+    const GuestTrap fault(trap.vector,instruction,instruction,trap.operand,trap.write);
+    HostFloatingScope host(cpu.floating);
+    if(!cpu.kernel || !cpu.kernel->exception || !cpu.kernel->exception(cpu.kernel->context,cpu,fault)) throw fault;
+    if(cpu.eip!=instruction && cpu.eip!=next)
+        throw NativeBoundary(cpu.eip,"exception resumed outside the faulting instruction and its continuation");
+    return cpu.eip==instruction;
+}
+
 void title_hud_widget(Cpu& cpu,Memory& memory) {
     auto& layout=*cpu.hud_layout;
     const auto object=cpu.registers[ecx];

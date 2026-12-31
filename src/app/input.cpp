@@ -86,9 +86,27 @@ Input::~Input() {
     for(auto device:devices_) if(device) SDL_CloseGamepad(device);
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
+void Input::keyboard(bool enabled) {
+    if(enabled!=keyboard_ && !controller_id(0)) ++generations_[0];
+    keyboard_=enabled;updated_=0;
+}
+void Input::map_pressure(unsigned port) {
+    static_assert(SDL_GAMEPAD_BUTTON_COUNT<=32);
+    auto& pressure=pressure_[port];pressure.fill({});
+    int count=0;auto** mappings=SDL_GetGamepadBindings(devices_[port],&count);
+    for(int i=0;i<count;++i) {
+        const auto& mapping=*mappings[i];
+        if(mapping.input_type!=SDL_GAMEPAD_BINDTYPE_AXIS || mapping.output_type!=SDL_GAMEPAD_BINDTYPE_BUTTON) continue;
+        const auto& axis=mapping.input.axis;
+        if(axis.axis_min!=axis.axis_max && unsigned(mapping.output.button)<pressure.size())
+            pressure[mapping.output.button]={axis.axis,axis.axis_min,axis.axis_max};
+    }
+    SDL_free(mappings);
+}
 void Input::refresh() {
     for(unsigned port=0;port<devices_.size();++port) if(auto& device=devices_[port];device && !SDL_GamepadConnected(device)) {
         SDL_CloseGamepad(device);device=nullptr;rumble_[port]={};
+        ++generations_[port];states_[port]={};
     }
     int count=0;auto* ids=SDL_GetGamepads(&count);
     if(!ids) throw std::runtime_error(SDL_GetError());
@@ -99,6 +117,10 @@ void Input::refresh() {
         const auto slot=filtered_?devices_.begin()+(selected-device_ids_.begin()):std::ranges::find(devices_,nullptr);
         if(slot==devices_.end()) break;
         *slot=SDL_OpenGamepad(ids[i]);
+        if(*slot) {
+            const auto port=static_cast<unsigned>(slot-devices_.begin());
+            ++generations_[port];states_[port]={};map_pressure(port);
+        }
         // A controller can disappear before it opens. Only a diagnostic's own device is required.
         if(!*slot && filtered_) {SDL_free(ids);throw std::runtime_error(SDL_GetError());}
     }
@@ -108,6 +130,10 @@ void Input::refresh() {
 }
 void Input::event(const SDL_Event& event) {
     if(event.type==SDL_EVENT_GAMEPAD_ADDED || event.type==SDL_EVENT_GAMEPAD_REMOVED) refresh();
+    if(event.type==SDL_EVENT_GAMEPAD_REMAPPED) {
+        for(unsigned port=0;port<devices_.size();++port) if(controller_id(port)==event.gdevice.which) map_pressure(port);
+        updated_=0;
+    }
     if(event.type==SDL_EVENT_QUIT || event.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED) quit_requested=true;
 }
 void Input::update(bool force) {
@@ -149,7 +175,15 @@ void Input::update(bool force) {
             } else {
                 const auto value=[&](unsigned action) {
                     const auto binding=controller_bindings_[port][action];
-                    if(binding.source==ControllerSource::button) return buttons[binding.control]?32767:0;
+                    if(binding.source==ControllerSource::button) {
+                        const auto& mapping=pressure_[port][binding.control];
+                        if(action>=8 && action<16 && mapping.axis>=0) {
+                            const int raw=SDL_GetJoystickAxis(SDL_GetGamepadJoystick(device),mapping.axis);
+                            const int span=mapping.maximum-mapping.minimum;
+                            return std::clamp((raw-mapping.minimum)*32767/span,0,32767);
+                        }
+                        return buttons[binding.control]?32767:0;
+                    }
                     if(binding.source==ControllerSource::negative_axis) return std::max(0,-axes[binding.control]);
                     if(binding.source==ControllerSource::positive_axis) return std::max(0,axes[binding.control]);
                     return 0;
